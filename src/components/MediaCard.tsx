@@ -15,12 +15,16 @@ import {
   File,
   Trash2,
   FolderInput,
+  CheckSquare,
 } from 'lucide-react';
 import type { MediaItem } from '../types/media.ts';
 import { formatBytes, formatRelativeTime, truncateFilename } from '../utils/formatters.ts';
 
 interface MediaCardProps {
   item: MediaItem;
+  selectionMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (item: MediaItem) => void;
   onOpen: (item: MediaItem) => void;
   onCopyLink: (item: MediaItem) => void;
   onDelete: (item: MediaItem) => void;
@@ -43,6 +47,9 @@ function getFileIcon(ext: string) {
 
 export const MediaCard: React.FC<MediaCardProps> = ({
   item,
+  selectionMode = false,
+  isSelected = false,
+  onToggleSelect,
   onOpen,
   onCopyLink,
   onDelete,
@@ -114,15 +121,47 @@ export const MediaCard: React.FC<MediaCardProps> = ({
     e.dataTransfer.effectAllowed = 'move';
   };
 
+  const handleCardClick = (e: React.MouseEvent) => {
+    if ((selectionMode || e.ctrlKey || e.metaKey || e.shiftKey) && onToggleSelect) {
+      e.preventDefault();
+      onToggleSelect(item);
+      return;
+    }
+    onOpen(item);
+  };
+
   return (
     <div
       draggable
       onDragStart={handleDragStart}
-      onClick={() => onOpen(item)}
-      className="group relative flex flex-col rounded-xl bg-zinc-900/50 hover:bg-zinc-900/85 border border-white/[0.07] hover:border-white/[0.18] transition-all duration-200 hover:-translate-y-0.5 cursor-pointer overflow-visible"
+      onClick={handleCardClick}
+      className={`group relative flex flex-col rounded-xl transition-all duration-200 hover:-translate-y-0.5 cursor-pointer overflow-visible border ${
+        isSelected
+          ? 'bg-sky-500/10 border-sky-400 ring-1 ring-sky-400/50'
+          : 'bg-zinc-900/50 hover:bg-zinc-900/85 border-white/[0.07] hover:border-white/[0.18]'
+      }`}
     >
       {/* Thumbnail Area */}
       <div className="relative aspect-video w-full bg-zinc-950 flex items-center justify-center overflow-hidden rounded-t-xl border-b border-white/[0.04]">
+        {onToggleSelect && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect(item);
+            }}
+            aria-label={isSelected ? 'Deselect file' : 'Select file'}
+            className={`absolute top-2 left-2 z-20 w-6 h-6 rounded-md border flex items-center justify-center transition-all cursor-pointer ${
+              isSelected
+                ? 'bg-sky-500 border-sky-400 text-zinc-950 opacity-100 shadow-md'
+                : selectionMode
+                ? 'bg-zinc-950/85 border-white/30 text-transparent opacity-100 hover:border-sky-400'
+                : 'bg-zinc-950/80 border-white/25 text-transparent opacity-0 group-hover:opacity-100 hover:border-sky-400'
+            }`}
+          >
+            <Check className="w-3.5 h-3.5 stroke-[3]" />
+          </button>
+        )}
         {item.type === 'video' ? (
           previewUrl && !imgError ? (
             <>
@@ -255,6 +294,19 @@ export const MediaCard: React.FC<MediaCardProps> = ({
                     <Download className="w-3.5 h-3.5 text-zinc-400" />
                     <span>Download Original</span>
                   </button>
+                  {onToggleSelect && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuOpen(false);
+                        onToggleSelect(item);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-sky-500/15 text-left text-zinc-200 hover:text-sky-200 transition-colors cursor-pointer"
+                    >
+                      <CheckSquare className="w-3.5 h-3.5 text-sky-400" />
+                      <span>{isSelected ? 'Deselect File' : 'Select Multiple'}</span>
+                    </button>
+                  )}
                   <button
                     onClick={(e) => {
                       e.stopPropagation();

@@ -5,6 +5,7 @@ import {
   Lock,
   Unlock,
   Folder,
+  Download,
 } from 'lucide-react';
 import type { FolderItem } from '../types/media.ts';
 
@@ -14,6 +15,7 @@ interface ExplorerAddressBarProps {
   isCurrentUnlocked: boolean;
   onNavigateFolder: (folderId: string | null) => void;
   onDropFileToFolder: (fileKey: string, targetFolderId: string | null, label: string) => void;
+  onDownloadCurrentFolder?: () => void;
 }
 
 export const ExplorerAddressBar: React.FC<ExplorerAddressBarProps> = ({
@@ -22,6 +24,7 @@ export const ExplorerAddressBar: React.FC<ExplorerAddressBarProps> = ({
   isCurrentUnlocked,
   onNavigateFolder,
   onDropFileToFolder,
+  onDownloadCurrentFolder,
 }) => {
   const [dragTargetId, setDragTargetId] = useState<string | 'root' | null>(null);
 
@@ -113,6 +116,18 @@ export const ExplorerAddressBar: React.FC<ExplorerAddressBarProps> = ({
           );
         })}
       </nav>
+
+      {currentFolder && onDownloadCurrentFolder && (
+        <button
+          onClick={onDownloadCurrentFolder}
+          title={`Download "${currentFolder.name}" as ZIP`}
+          aria-label={`Download "${currentFolder.name}" as ZIP`}
+          className="flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg bg-zinc-900/80 hover:bg-emerald-500/15 text-emerald-400 hover:text-emerald-300 border border-white/[0.08] hover:border-emerald-500/35 transition-colors shrink-0 cursor-pointer text-xs font-medium"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Download</span>
+        </button>
+      )}
     </div>
   );
 };

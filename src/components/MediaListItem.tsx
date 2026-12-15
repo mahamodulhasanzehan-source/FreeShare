@@ -12,12 +12,16 @@ import {
   Calendar,
   Trash2,
   FolderInput,
+  CheckSquare,
 } from 'lucide-react';
 import type { MediaItem } from '../types/media.ts';
 import { formatBytes, formatRelativeTime } from '../utils/formatters.ts';
 
 interface MediaListItemProps {
   item: MediaItem;
+  selectionMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (item: MediaItem) => void;
   onOpen: (item: MediaItem) => void;
   onCopyLink: (item: MediaItem) => void;
   onDelete: (item: MediaItem) => void;
@@ -26,6 +30,9 @@ interface MediaListItemProps {
 
 export const MediaListItem: React.FC<MediaListItemProps> = ({
   item,
+  selectionMode = false,
+  isSelected = false,
+  onToggleSelect,
   onOpen,
   onCopyLink,
   onDelete,
@@ -97,15 +104,45 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({
     e.dataTransfer.effectAllowed = 'move';
   };
 
+  const handleRowClick = (e: React.MouseEvent) => {
+    if ((selectionMode || e.ctrlKey || e.metaKey || e.shiftKey) && onToggleSelect) {
+      e.preventDefault();
+      onToggleSelect(item);
+      return;
+    }
+    onOpen(item);
+  };
+
   return (
     <div
       draggable
       onDragStart={handleDragStart}
-      onClick={() => onOpen(item)}
-      className="group relative flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-zinc-900/45 hover:bg-zinc-900/80 border border-white/[0.07] hover:border-white/[0.16] transition-all duration-150 cursor-pointer"
+      onClick={handleRowClick}
+      className={`group relative flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all duration-150 cursor-pointer ${
+        isSelected
+          ? 'bg-sky-500/10 border-sky-400 ring-1 ring-sky-400/50'
+          : 'bg-zinc-900/45 hover:bg-zinc-900/80 border-white/[0.07] hover:border-white/[0.16]'
+      }`}
     >
-      {/* Left: Thumbnail & Name */}
+      {/* Left: Selection, Thumbnail & Name */}
       <div className="flex items-center gap-3 min-w-0 flex-1">
+        {onToggleSelect && (selectionMode || isSelected) && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect(item);
+            }}
+            aria-label={isSelected ? 'Deselect file' : 'Select file'}
+            className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+              isSelected
+                ? 'bg-sky-500 border-sky-400 text-zinc-950'
+                : 'bg-zinc-950 border-white/30 text-transparent hover:border-sky-400'
+            }`}
+          >
+            <Check className="w-3 h-3 stroke-[3]" />
+          </button>
+        )}
         <div className="relative h-10 w-14 sm:h-11 sm:w-16 shrink-0 rounded-lg bg-zinc-950 overflow-hidden flex items-center justify-center border border-white/10">
           {item.type === 'video' ? (
             previewUrl && !imgError ? (
@@ -210,6 +247,19 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({
                 <Download className="w-3.5 h-3.5 text-zinc-400" />
                 <span>Download Original</span>
               </button>
+              {onToggleSelect && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen(false);
+                    onToggleSelect(item);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/15 text-left text-zinc-200 hover:text-sky-200 transition-colors cursor-pointer"
+                >
+                  <CheckSquare className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{isSelected ? 'Deselect File' : 'Select Multiple'}</span>
+                </button>
+              )}
               <button
                 onClick={(e) => {
                   e.stopPropagation();

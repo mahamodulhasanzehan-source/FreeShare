@@ -10,6 +10,7 @@ import {
   FileText,
   Layers,
   X,
+  CheckSquare,
 } from 'lucide-react';
 import type { FilterCategory, SortOrder, ViewMode } from '../types/media.ts';
 
@@ -24,6 +25,9 @@ interface GalleryControlsProps {
   onSearchChange: (query: string) => void;
   totalItems: number;
   totalFolders: number;
+  selectionMode: boolean;
+  selectedCount: number;
+  onToggleSelectionMode: () => void;
 }
 
 export const GalleryControls: React.FC<GalleryControlsProps> = ({
@@ -37,6 +41,9 @@ export const GalleryControls: React.FC<GalleryControlsProps> = ({
   onSearchChange,
   totalItems,
   totalFolders,
+  selectionMode,
+  selectedCount,
+  onToggleSelectionMode,
 }) => {
   const filterTabs: Array<{ id: FilterCategory; label: string; icon: React.ReactNode }> = [
     { id: 'all', label: 'All', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
@@ -139,6 +146,22 @@ export const GalleryControls: React.FC<GalleryControlsProps> = ({
             <List className="w-4 h-4" />
           </button>
         </div>
+
+        <button
+          onClick={onToggleSelectionMode}
+          title={selectionMode ? 'Exit selection mode' : 'Select multiple files'}
+          aria-label={selectionMode ? 'Exit selection mode' : 'Select multiple files'}
+          className={`flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg border text-xs font-medium transition-colors shrink-0 cursor-pointer ${
+            selectionMode || selectedCount > 0
+              ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+              : 'bg-zinc-900/60 border-white/[0.08] text-zinc-400 hover:text-white hover:border-white/20'
+          }`}
+        >
+          <CheckSquare className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">
+            {selectedCount > 0 ? `Select (${selectedCount})` : 'Select'}
+          </span>
+        </button>
       </div>
     </div>
   );

@@ -9,6 +9,7 @@ import {
   Trash2,
   Check,
   Calendar,
+  FolderArchive,
 } from 'lucide-react';
 import type { FolderItem } from '../types/media.ts';
 import { formatRelativeTime, isTouchDevice } from '../utils/formatters.ts';
@@ -22,6 +23,7 @@ interface FolderItemProps {
   onOpen: (folder: FolderItem) => void;
   onDelete: (folder: FolderItem) => void;
   onCopyLink: (folder: FolderItem) => void;
+  onDownload: (folder: FolderItem) => void;
   onDropFile: (fileKey: string, targetFolder: FolderItem) => void;
 }
 
@@ -34,6 +36,7 @@ export const FolderCard: React.FC<FolderItemProps> = ({
   onOpen,
   onDelete,
   onCopyLink,
+  onDownload,
   onDropFile,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -121,6 +124,17 @@ export const FolderCard: React.FC<FolderItemProps> = ({
         >
           <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
           <span>Open Folder</span>
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setMenuOpen(false);
+            onDownload(folder);
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-emerald-500/15 text-left text-emerald-300 hover:text-emerald-200 transition-colors cursor-pointer"
+        >
+          <FolderArchive className="w-3.5 h-3.5 text-emerald-400" />
+          <span>Download Folder (.zip)</span>
         </button>
         <button
           onClick={handleCopy}

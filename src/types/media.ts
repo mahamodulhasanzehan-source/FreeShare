@@ -39,6 +39,7 @@ export interface UploadTask {
   id: string;
   file: File;
   folderId?: string | null;
+  relativePath?: string;
   status: UploadStatus;
   progress: number;
   bytesUploaded: number;
@@ -49,6 +50,25 @@ export interface UploadTask {
   key?: string;
   uploadId?: string;
   abortController?: AbortController;
+}
+
+export interface FolderManifestFile {
+  key: string;
+  relativePath: string;
+  filename: string;
+  size: number;
+  viewUrl: string;
+  downloadUrl?: string;
+  streamUrl?: string;
+}
+
+export interface DownloadProgressState {
+  label: string;
+  completedFiles: number;
+  totalFiles: number;
+  loadedBytes: number;
+  totalBytes: number;
+  currentFile?: string;
 }
 
 export type FilterCategory = 'all' | 'image' | 'video' | 'audio' | 'other';

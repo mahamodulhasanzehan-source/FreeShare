@@ -8,6 +8,8 @@ import { MediaListItem } from './components/MediaListItem.tsx';
 import { MediaLightbox } from './components/MediaLightbox.tsx';
 import { DirectPlayer } from './components/DirectPlayer.tsx';
 import { UploadModal } from './components/UploadModal.tsx';
+import { SelectionActionBar } from './components/SelectionActionBar.tsx';
+import { DownloadProgressToast } from './components/DownloadProgressToast.tsx';
 import {
   CreateFolderModal,
   UnlockFolderModal,
@@ -20,7 +22,10 @@ import type {
   FilterCategory,
   SortOrder,
   ViewMode,
+  DownloadProgressState,
+  FolderManifestFile,
 } from './types/media.ts';
+import { downloadMultipleDirect, downloadFilesAsZip } from './utils/multiDownloader.ts';
 import { Upload, FolderOpen, AlertTriangle, RefreshCw, Check, Lock } from 'lucide-react';
 
 function parseDirectTargetFromUrl(): { filename?: string; key?: string; id?: string } | null {
@@ -113,6 +118,11 @@ export default function App() {
     | null
   >(null);
   const [moveTarget, setMoveTarget] = useState<MediaItem | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedFileKeys, setSelectedFileKeys] = useState<string[]>([]);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressState | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const [pendingDownloadFolder, setPendingDownloadFolder] = useState<FolderItem | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [directTarget, setDirectTarget] = useState<{ filename?: string; key?: string; id?: string } | null>(() =>
@@ -225,6 +235,8 @@ export default function App() {
 
   const navigateToFolder = (folderId: string | null) => {
     setSelectedFolderId(null);
+    setSelectionMode(false);
+    setSelectedFileKeys([]);
     setCurrentFolderId(folderId);
     const nextUrl = folderId ? `/f/${encodeURIComponent(folderId)}` : '/';
     window.history.pushState({}, '', nextUrl);
@@ -318,8 +330,160 @@ export default function App() {
       return;
     }
 
+    if (pendingDownloadFolder) {
+      const pending = pendingDownloadFolder;
+      setPendingDownloadFolder(null);
+      await handleDownloadFolder(pending, nextTokens);
+      return;
+    }
+
     if (currentFolderId !== folder.id) {
       navigateToFolder(folder.id);
+    }
+  };
+
+  const toggleFileSelection = (item: MediaItem) => {
+    setSelectedFileKeys((prev) => {
+      const exists = prev.includes(item.key);
+      const next = exists ? prev.filter((k) => k !== item.key) : [...prev, item.key];
+      if (next.length > 0) setSelectionMode(true);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiles = () => {
+    if (items.length === 0) return;
+    if (selectedFileKeys.length === items.length) {
+      setSelectedFileKeys([]);
+    } else {
+      setSelectedFileKeys(items.map((i) => i.key));
+      setSelectionMode(true);
+    }
+  };
+
+  const clearSelection = () => {
+    setSelectedFileKeys([]);
+    setSelectionMode(false);
+  };
+
+  const cancelActiveDownload = () => {
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    setDownloadProgress(null);
+  };
+
+  const handleDownloadFolder = async (
+    folder: FolderItem,
+    tokensOverride?: Record<string, string>
+  ) => {
+    if (downloadProgress) {
+      showToast('A bundle download is already in progress');
+      return;
+    }
+
+    const tokens = tokensOverride || unlockedTokens;
+    try {
+      const res = await fetch('/api/folders/download-manifest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Folder-Tokens': JSON.stringify(tokens),
+        },
+        body: JSON.stringify({ folderId: folder.id }),
+      });
+      const data = await res.json();
+
+      if (res.status === 401 && data.locked && data.lockedFolder) {
+        setPendingDownloadFolder(folder);
+        setLockedFolderPrompt(data.lockedFolder);
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to prepare folder download');
+      }
+
+      const files = (data.files || []) as FolderManifestFile[];
+      if (files.length === 0) {
+        showToast(`Folder "${folder.name}" has no files`);
+        return;
+      }
+
+      const controller = new AbortController();
+      downloadAbortRef.current = controller;
+
+      await downloadFilesAsZip({
+        zipName: folder.name,
+        label: `Downloading "${folder.name}"`,
+        entries: files.map((f) => ({
+          relativePath: f.relativePath,
+          filename: f.filename,
+          size: f.size,
+          viewUrl: f.viewUrl,
+          streamUrl: f.streamUrl,
+        })),
+        signal: controller.signal,
+        onProgress: setDownloadProgress,
+      });
+
+      showToast(`Downloaded "${folder.name}.zip"`);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        showToast('Download cancelled');
+      } else {
+        showToast(err?.message || 'Failed to download folder');
+      }
+    } finally {
+      downloadAbortRef.current = null;
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleDownloadSelectedDirect = async () => {
+    const selected = items.filter((i) => selectedFileKeys.includes(i.key));
+    if (selected.length === 0) return;
+    showToast(`Starting ${selected.length} file download${selected.length > 1 ? 's' : ''}...`);
+    await downloadMultipleDirect(selected);
+  };
+
+  const handleDownloadSelectedZip = async () => {
+    if (downloadProgress) {
+      showToast('A bundle download is already in progress');
+      return;
+    }
+    const selected = items.filter((i) => selectedFileKeys.includes(i.key));
+    if (selected.length === 0) return;
+
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    const zipBaseName = currentFolder ? currentFolder.name : 'FlareMedia_Files';
+
+    try {
+      await downloadFilesAsZip({
+        zipName: zipBaseName,
+        label: `Bundling ${selected.length} files`,
+        entries: selected
+          .filter((i) => Boolean(i.viewUrl))
+          .map((i) => ({
+            relativePath: i.originalFilename,
+            filename: i.originalFilename,
+            size: i.size,
+            viewUrl: i.viewUrl!,
+            streamUrl: i.streamUrl,
+          })),
+        signal: controller.signal,
+        onProgress: setDownloadProgress,
+      });
+      showToast(`Downloaded "${zipBaseName}.zip"`);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        showToast('Download cancelled');
+      } else {
+        showToast(err?.message || 'Failed to download ZIP');
+      }
+    } finally {
+      downloadAbortRef.current = null;
+      setDownloadProgress(null);
     }
   };
 
@@ -429,6 +593,9 @@ export default function App() {
           onDropFileToFolder={(fileKey, targetId, label) =>
             executeMoveFile(fileKey, targetId, label)
           }
+          onDownloadCurrentFolder={
+            currentFolder ? () => handleDownloadFolder(currentFolder) : undefined
+          }
         />
 
         {/* Controls */}
@@ -444,6 +611,15 @@ export default function App() {
             onSearchChange={setSearchQuery}
             totalItems={totalItemsCount || items.length}
             totalFolders={folders.length}
+            selectionMode={selectionMode}
+            selectedCount={selectedFileKeys.length}
+            onToggleSelectionMode={() => {
+              if (selectionMode || selectedFileKeys.length > 0) {
+                clearSelection();
+              } else {
+                setSelectionMode(true);
+              }
+            }}
           />
 
           {/* Content Area */}
@@ -535,6 +711,7 @@ export default function App() {
                     onSelect={(f) => setSelectedFolderId(f.id)}
                     onOpen={handleOpenFolder}
                     onCopyLink={handleCopyFolderLink}
+                    onDownload={handleDownloadFolder}
                     onDelete={(f) => setDeleteTarget({ type: 'folder', folder: f, name: f.name })}
                     onDropFile={(fileKey, targetFolder) =>
                       executeMoveFile(fileKey, targetFolder.id, targetFolder.name)
@@ -545,6 +722,9 @@ export default function App() {
                   <MediaCard
                     key={item.key}
                     item={item}
+                    selectionMode={selectionMode}
+                    isSelected={selectedFileKeys.includes(item.key)}
+                    onToggleSelect={toggleFileSelection}
                     onOpen={handleOpenItem}
                     onCopyLink={handleCopyLink}
                     onMoveRequest={(i) => setMoveTarget(i)}
@@ -566,6 +746,7 @@ export default function App() {
                     onSelect={(f) => setSelectedFolderId(f.id)}
                     onOpen={handleOpenFolder}
                     onCopyLink={handleCopyFolderLink}
+                    onDownload={handleDownloadFolder}
                     onDelete={(f) => setDeleteTarget({ type: 'folder', folder: f, name: f.name })}
                     onDropFile={(fileKey, targetFolder) =>
                       executeMoveFile(fileKey, targetFolder.id, targetFolder.name)
@@ -576,6 +757,9 @@ export default function App() {
                   <MediaListItem
                     key={item.key}
                     item={item}
+                    selectionMode={selectionMode}
+                    isSelected={selectedFileKeys.includes(item.key)}
+                    onToggleSelect={toggleFileSelection}
                     onOpen={handleOpenItem}
                     onCopyLink={handleCopyLink}
                     onMoveRequest={(i) => setMoveTarget(i)}
@@ -643,6 +827,7 @@ export default function App() {
         onClose={() => {
           setLockedFolderPrompt(null);
           setPendingMoveAfterUnlock(null);
+          setPendingDownloadFolder(null);
         }}
         onUnlock={handleUnlockFolder}
       />
@@ -665,6 +850,24 @@ export default function App() {
             ? executeMoveFile(moveTarget.key, targetId, label)
             : Promise.resolve()
         }
+      />
+
+      <SelectionActionBar
+        selectedCount={selectedFileKeys.length}
+        totalSelectedBytes={items
+          .filter((i) => selectedFileKeys.includes(i.key))
+          .reduce((sum, i) => sum + i.size, 0)}
+        allSelected={items.length > 0 && selectedFileKeys.length === items.length}
+        disabled={Boolean(downloadProgress)}
+        onToggleSelectAll={toggleSelectAllFiles}
+        onDownloadDirect={handleDownloadSelectedDirect}
+        onDownloadZip={handleDownloadSelectedZip}
+        onClear={clearSelection}
+      />
+
+      <DownloadProgressToast
+        progress={downloadProgress}
+        onCancel={cancelActiveDownload}
       />
 
       {/* Toast Alert */}

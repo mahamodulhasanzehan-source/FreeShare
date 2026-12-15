@@ -210,7 +210,7 @@ export async function handleListMedia(params: {
           viewUrl,
           downloadUrl,
           thumbUrl,
-          streamUrl: item.type === 'video' ? buildSignedStreamUrl(item.key) : undefined,
+          streamUrl: buildSignedStreamUrl(item.key),
           isSvg: item.extension === 'svg',
         };
       } catch {

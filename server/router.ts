@@ -16,7 +16,9 @@ import {
 import {
   handleListFolders,
   handleCreateFolder,
+  handleEnsureFolderPath,
   handleUnlockFolder,
+  handleFolderDownloadManifest,
   handleDeleteFolder,
 } from './folderHandlers.ts';
 import { handleStreamMedia } from './streamHandler.ts';
@@ -174,9 +176,31 @@ export async function apiRouter(req: IncomingMessage, res: ServerResponse): Prom
       return true;
     }
 
+    if (pathname === '/api/folders/ensure-path' && req.method === 'POST') {
+      const body = await parseJsonBody(req);
+      const result = await handleEnsureFolderPath({ ...body, folderTokens });
+      if ((result as any).locked) {
+        sendJson(req, res, 401, result);
+        return true;
+      }
+      sendJson(req, res, 200, result);
+      return true;
+    }
+
     if (pathname === '/api/folders/unlock' && req.method === 'POST') {
       const body = await parseJsonBody(req);
       const result = await handleUnlockFolder(body);
+      sendJson(req, res, 200, result);
+      return true;
+    }
+
+    if (pathname === '/api/folders/download-manifest' && req.method === 'POST') {
+      const body = await parseJsonBody(req);
+      const result = await handleFolderDownloadManifest({ ...body, folderTokens });
+      if ((result as any).locked) {
+        sendJson(req, res, 401, result);
+        return true;
+      }
       sendJson(req, res, 200, result);
       return true;
     }
