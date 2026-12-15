@@ -64,7 +64,9 @@ export async function getBucketStorageUsage(): Promise<{ usedBytes: number; maxB
       if (response.Contents) {
         for (const item of response.Contents) {
           totalBytes += item.Size || 0;
-          fileCount++;
+          if (item.Key && !item.Key.endsWith('.thumb.jpg')) {
+            fileCount++;
+          }
         }
       }
       continuationToken = response.NextContinuationToken;

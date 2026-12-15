@@ -4,6 +4,7 @@ import {
   handleListMedia,
   handleResolveMedia,
   handlePresignPut,
+  handlePresignThumb,
   handleMultipartStart,
   handleMultipartSignPart,
   handleMultipartComplete,
@@ -143,6 +144,13 @@ export async function apiRouter(req: IncomingMessage, res: ServerResponse): Prom
         sendJson(req, res, 401, result);
         return true;
       }
+      sendJson(req, res, 200, result);
+      return true;
+    }
+
+    if (pathname === '/api/media/thumb' && req.method === 'POST') {
+      const body = await parseJsonBody(req);
+      const result = await handlePresignThumb({ ...body, folderTokens });
       sendJson(req, res, 200, result);
       return true;
     }

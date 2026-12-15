@@ -74,20 +74,22 @@ function generateVideoThumbnail(file: File): Promise<Blob | null> {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'metadata';
+    video.preload = 'auto';
 
     let settled = false;
+    let seekTimer: number | null = null;
     const finish = (blob: Blob | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (seekTimer !== null) clearTimeout(seekTimer);
       video.removeAttribute('src');
       video.load();
       URL.revokeObjectURL(objectUrl);
       resolve(blob);
     };
 
-    const timer = window.setTimeout(() => finish(null), 6000);
+    const timer = window.setTimeout(() => finish(null), 8000);
 
     const captureFrame = async () => {
       try {
@@ -100,10 +102,11 @@ function generateVideoThumbnail(file: File): Promise<Blob | null> {
 
     video.onloadeddata = () => {
       const targetTime =
-        Number.isFinite(video.duration) && video.duration > 0.5
-          ? Math.min(0.8, video.duration * 0.2)
+        Number.isFinite(video.duration) && video.duration > 0.4
+          ? Math.min(0.6, video.duration * 0.15)
           : 0;
       if (targetTime > 0) {
+        seekTimer = window.setTimeout(() => captureFrame(), 1500);
         try {
           video.currentTime = targetTime;
         } catch {
@@ -123,6 +126,7 @@ function generateVideoThumbnail(file: File): Promise<Blob | null> {
     };
 
     video.src = objectUrl;
+    video.load();
   });
 }
 

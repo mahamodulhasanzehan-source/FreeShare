@@ -12,7 +12,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getS3Client, b2Config, isB2Configured } from './s3Client.ts';
-import { encodeMediaKey, decodeMediaKey, rebuildKeyForFolder, getThumbKey } from './keyCodec.ts';
+import { encodeMediaKey, decodeMediaKey, rebuildKeyForFolder } from './keyCodec.ts';
 import { verifyTurnstileToken } from './turnstile.ts';
 import {
   validateFileType,
@@ -32,8 +32,13 @@ function validateMediaKeyPath(key: unknown): key is string {
     typeof key === 'string' &&
     key.startsWith('v1/') &&
     !key.includes('..') &&
+    !key.endsWith('.thumb.jpg') &&
     key.length > 5
   );
+}
+
+function getSidecarThumbKey(mediaKey: string): string {
+  return `${mediaKey}.thumb.jpg`;
 }
 
 function buildContentDisposition(filename: string): string {
@@ -115,6 +120,13 @@ export async function handleListMedia(params: {
     pagesRead++;
   } while (s3Continuation && pagesRead < 5);
 
+  const thumbKeySet = new Set<string>();
+  for (const obj of contents) {
+    if (obj.Key && obj.Key.endsWith('.thumb.jpg')) {
+      thumbKeySet.add(obj.Key);
+    }
+  }
+
   const filter = params.filter || 'all';
   const search = (params.search || '').trim().toLowerCase();
   const sort = params.sort || 'newest';
@@ -126,11 +138,13 @@ export async function handleListMedia(params: {
   }
 
   let decoded = contents
-    .filter((item) => item.Key && !item.Key.endsWith('/'))
+    .filter((item) => item.Key && !item.Key.endsWith('/') && !item.Key.endsWith('.thumb.jpg'))
     .map((item) => {
-      const meta = decodeMediaKey(item.Key || '', item.LastModified);
+      const key = item.Key || '';
+      const meta = decodeMediaKey(key, item.LastModified);
       return {
         ...meta,
+        hasThumb: thumbKeySet.has(getSidecarThumbKey(key)),
         size: item.Size || 0,
         eTag: item.ETag || '',
       };
@@ -167,7 +181,7 @@ export async function handleListMedia(params: {
         const thumbPromise = item.hasThumb
           ? getSignedUrl(
               s3,
-              new GetObjectCommand({ Bucket: b2Config.bucket, Key: getThumbKey(item.id) }),
+              new GetObjectCommand({ Bucket: b2Config.bucket, Key: getSidecarThumbKey(item.key) }),
               { expiresIn: 3600 }
             )
           : Promise.resolve(undefined);
@@ -246,7 +260,7 @@ export async function handleResolveMedia(
     }
   }
 
-  let finalKey = targetKey.startsWith('v1/') ? targetKey : '';
+  let finalKey = targetKey.startsWith('v1/') && !targetKey.endsWith('.thumb.jpg') ? targetKey : '';
 
   if (!finalKey) {
     let continuationToken: string | undefined = undefined;
@@ -263,7 +277,7 @@ export async function handleResolveMedia(
       const contents = listRes.Contents || [];
 
       for (const item of contents) {
-        if (!item.Key) continue;
+        if (!item.Key || item.Key.endsWith('.thumb.jpg')) continue;
         const decoded = decodeMediaKey(item.Key, item.LastModified);
 
         if (targetId && decoded.id === targetId) {
@@ -408,9 +422,8 @@ export async function handlePresignPut(body: {
         s3,
         new PutObjectCommand({
           Bucket: b2Config.bucket,
-          Key: getThumbKey(id),
+          Key: getSidecarThumbKey(key),
           ContentType: 'image/jpeg',
-          CacheControl: 'public, max-age=31536000',
         }),
         { expiresIn: 900 }
       )
@@ -432,6 +445,50 @@ export async function handlePresignPut(body: {
     thumbUploadUrl,
     method: 'PUT',
   };
+}
+
+export async function handlePresignThumb(body: {
+  key: string;
+  folderTokens?: Record<string, string>;
+}) {
+  if (!isB2Configured()) {
+    throw new Error('Backblaze B2 is not configured.');
+  }
+  if (!validateMediaKeyPath(body.key)) {
+    throw new Error('Invalid file key.');
+  }
+
+  const decoded = decodeMediaKey(body.key);
+  if (decoded.folderId) {
+    const access = await verifyFolderChainAccess(decoded.folderId, body.folderTokens || {});
+    if (!access.allowed) {
+      throw new Error('Folder is locked.');
+    }
+  }
+
+  const s3 = getS3Client();
+  const thumbKey = getSidecarThumbKey(body.key);
+  const [thumbUploadUrl, thumbViewUrl] = await Promise.all([
+    getSignedUrl(
+      s3,
+      new PutObjectCommand({
+        Bucket: b2Config.bucket,
+        Key: thumbKey,
+        ContentType: 'image/jpeg',
+      }),
+      { expiresIn: 300 }
+    ),
+    getSignedUrl(
+      s3,
+      new GetObjectCommand({
+        Bucket: b2Config.bucket,
+        Key: thumbKey,
+      }),
+      { expiresIn: 3600 }
+    ),
+  ]);
+
+  return { thumbUploadUrl, thumbViewUrl };
 }
 
 export async function handleMultipartStart(body: {
@@ -495,9 +552,8 @@ export async function handleMultipartStart(body: {
         s3,
         new PutObjectCommand({
           Bucket: b2Config.bucket,
-          Key: getThumbKey(id),
+          Key: getSidecarThumbKey(key),
           ContentType: 'image/jpeg',
-          CacheControl: 'public, max-age=31536000',
         }),
         { expiresIn: 900 }
       )
@@ -621,23 +677,22 @@ export async function handleDeleteMedia(body: {
   }
 
   const s3 = getS3Client();
-  await s3.send(
-    new DeleteObjectCommand({
-      Bucket: b2Config.bucket,
-      Key: body.key,
-    })
-  );
-
-  if (decoded.hasThumb) {
-    await s3
+  await Promise.all([
+    s3.send(
+      new DeleteObjectCommand({
+        Bucket: b2Config.bucket,
+        Key: body.key,
+      })
+    ),
+    s3
       .send(
         new DeleteObjectCommand({
           Bucket: b2Config.bucket,
-          Key: getThumbKey(decoded.id),
+          Key: getSidecarThumbKey(body.key),
         })
       )
-      .catch(() => {});
-  }
+      .catch(() => {}),
+  ]);
 
   invalidateStorageCache();
 
@@ -706,6 +761,27 @@ export async function handleMoveMedia(body: {
       Key: body.key,
     })
   );
+
+  // Move sidecar thumbnail if present
+  const oldThumbKey = getSidecarThumbKey(body.key);
+  const newThumbKey = getSidecarThumbKey(newKey);
+  const encodedOldThumb = oldThumbKey.split('/').map(encodeURIComponent).join('/');
+  try {
+    await s3.send(
+      new CopyObjectCommand({
+        Bucket: b2Config.bucket,
+        CopySource: `${b2Config.bucket}/${encodedOldThumb}`,
+        Key: newThumbKey,
+        MetadataDirective: 'COPY',
+      })
+    );
+    await s3.send(
+      new DeleteObjectCommand({
+        Bucket: b2Config.bucket,
+        Key: oldThumbKey,
+      })
+    );
+  } catch {}
 
   return {
     moved: true,

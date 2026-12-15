@@ -141,21 +141,16 @@ async function deleteAllObjectsWithPrefix(prefix: string): Promise<number> {
       })
     );
     const keys = (res.Contents || []).map((c: any) => c.Key).filter(Boolean) as string[];
-    const extraThumbKeys = keys
-      .map((k) => decodeMediaKey(k))
-      .filter((d) => d.hasThumb)
-      .map((d) => getThumbKey(d.id));
 
-    const allDeleteKeys = [...keys, ...extraThumbKeys];
-    for (let i = 0; i < allDeleteKeys.length; i += 20) {
-      const batch = allDeleteKeys.slice(i, i + 20);
+    for (let i = 0; i < keys.length; i += 20) {
+      const batch = keys.slice(i, i + 20);
       await Promise.all(
         batch.map((Key) =>
           s3.send(new DeleteObjectCommand({ Bucket: b2Config.bucket, Key })).catch(() => {})
         )
       );
     }
-    deletedCount += keys.length;
+    deletedCount += keys.filter((k) => !k.endsWith('.thumb.jpg')).length;
     continuationToken = res.NextContinuationToken;
   } while (continuationToken);
 

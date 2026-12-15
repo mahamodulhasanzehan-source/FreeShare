@@ -414,18 +414,18 @@ export default function App() {
       <Navbar
         currentFolderName={currentFolder?.name || null}
         onOpenUpload={() => setIsUploadOpen(true)}
+        onNewFolder={() => setIsCreateFolderOpen(true)}
         onGoHome={() => navigateToFolder(null)}
       />
 
       {/* Main Explorer Container */}
-      <main className="flex-1 mx-auto w-full max-w-[1440px] px-4 sm:px-6 lg:px-8 pt-2 pb-10 sm:pb-14 overflow-x-hidden space-y-2">
-        {/* Address Bar + New Folder */}
+      <main className="flex-1 mx-auto w-full max-w-[1440px] px-3 sm:px-6 lg:px-8 pt-2 pb-8 overflow-x-hidden space-y-1.5">
+        {/* Address Bar */}
         <ExplorerAddressBar
           breadcrumbs={breadcrumbs}
           currentFolder={currentFolder}
           isCurrentUnlocked={Boolean(currentFolder && unlockedTokens[currentFolder.id])}
           onNavigateFolder={navigateToFolder}
-          onNewFolder={() => setIsCreateFolderOpen(true)}
           onDropFileToFolder={(fileKey, targetId, label) =>
             executeMoveFile(fileKey, targetId, label)
           }
@@ -447,9 +447,9 @@ export default function App() {
           />
 
           {/* Content Area */}
-          <div className="mt-5">
+          <div className="mt-2.5">
             {loading ? (
-              <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+              <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3">
                 {Array.from({ length: 10 }).map((_, i) => (
                   <div
                     key={i}
@@ -524,7 +524,7 @@ export default function App() {
                 </div>
               </div>
             ) : viewMode === 'grid' ? (
-              <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+              <div className="grid grid-cols-1 min-[440px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3">
                 {folders.map((folder) => (
                   <FolderCard
                     key={folder.id}

@@ -142,29 +142,29 @@ export const MediaCard: React.FC<MediaCardProps> = ({
             </>
           ) : (
             <div className="flex flex-col items-center justify-center p-3 text-center">
-              <div className="w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center mb-1.5 group-hover:scale-105 transition-transform">
-                <Play className="w-5 h-5 fill-sky-400 text-sky-400 ml-0.5" />
+              <div className="w-11 h-11 rounded-xl bg-zinc-900 border border-white/[0.08] flex items-center justify-center mb-1.5 group-hover:border-white/20 transition-colors">
+                <Play className="w-4 h-4 fill-zinc-300 text-zinc-300 ml-0.5" />
               </div>
-              <span className="text-[11px] font-mono text-zinc-400 uppercase">
+              <span className="text-[10px] font-mono text-zinc-500 uppercase">
                 {item.extension || 'VIDEO'}
               </span>
             </div>
           )
         ) : item.type === 'audio' ? (
           <div className="flex flex-col items-center justify-center p-3 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-1.5">
-              <Music className="w-6 h-6 text-emerald-400" />
+            <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-1.5">
+              <Music className="w-5 h-5 text-emerald-400" />
             </div>
-            <span className="text-[11px] font-mono text-emerald-300 uppercase">
+            <span className="text-[10px] font-mono text-emerald-400/80 uppercase">
               {item.extension || 'AUDIO'}
             </span>
           </div>
         ) : item.type === 'file' ? (
           <div className="flex flex-col items-center justify-center p-3 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-white/10 flex items-center justify-center mb-1.5">
+            <div className="w-11 h-11 rounded-xl bg-zinc-900 border border-white/[0.08] flex items-center justify-center mb-1.5">
               {getFileIcon(item.extension)}
             </div>
-            <span className="text-[11px] font-mono text-zinc-400 uppercase">
+            <span className="text-[10px] font-mono text-zinc-500 uppercase">
               {item.extension || 'FILE'}
             </span>
           </div>
@@ -180,14 +180,14 @@ export const MediaCard: React.FC<MediaCardProps> = ({
           />
         ) : (
           <div className="flex flex-col items-center justify-center p-3 text-center text-zinc-400">
-            <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-white/10 flex items-center justify-center mb-1.5">
+            <div className="w-11 h-11 rounded-xl bg-zinc-900 border border-white/[0.08] flex items-center justify-center mb-1.5">
               {imgError ? (
-                <FileQuestion className="w-6 h-6 text-zinc-500" />
+                <FileQuestion className="w-5 h-5 text-zinc-500" />
               ) : (
-                <FileText className="w-6 h-6 text-sky-400" />
+                <FileText className="w-5 h-5 text-zinc-400" />
               )}
             </div>
-            <span className="text-[11px] font-mono text-zinc-400 uppercase">
+            <span className="text-[10px] font-mono text-zinc-500 uppercase">
               {item.extension || 'IMG'} · {formatBytes(item.size)}
             </span>
           </div>

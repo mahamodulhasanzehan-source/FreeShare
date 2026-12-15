@@ -119,7 +119,7 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({
                 className="h-full w-full object-cover"
               />
             ) : (
-              <Video className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400" />
+              <Video className="w-4 h-4 sm:w-5 sm:h-5 text-zinc-400" />
             )
           ) : item.type === 'audio' ? (
             <Music className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
@@ -140,7 +140,7 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({
             />
           ) : (
             <div className="flex flex-col items-center">
-              <FileText className="w-4 h-4 text-sky-400" />
+              <FileText className="w-4 h-4 text-zinc-400" />
               <span className="text-[8px] font-mono text-zinc-400 uppercase">{item.extension}</span>
             </div>
           )}
