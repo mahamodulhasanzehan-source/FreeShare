@@ -1,7 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, FileUp, AlertCircle, CheckCircle2, RotateCcw, Shield, Folder } from 'lucide-react';
+import {
+  X,
+  FileUp,
+  AlertCircle,
+  CheckCircle2,
+  RotateCcw,
+  Shield,
+  Folder,
+  Plus,
+  Upload,
+  Trash2,
+} from 'lucide-react';
 import type { UploadTask } from '../types/media.ts';
-import { formatSpeed, truncateFilename } from '../utils/formatters.ts';
+import { formatBytes, formatSpeed, truncateFilename } from '../utils/formatters.ts';
 import { uploadSingleFile, uploadMultipartFile } from '../utils/s3Uploader.ts';
 
 interface UploadModalProps {
@@ -114,21 +125,35 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const handleFilesAdded = (files: FileList | null) => {
     if (!files || files.length === 0) return;
 
-    const newTasks: UploadTask[] = Array.from(files).map((file) => ({
-      id: Math.random().toString(36).substring(2, 9),
-      file,
-      folderId,
-      status: 'queued',
-      progress: 0,
-      bytesUploaded: 0,
-      totalBytes: file.size,
-      speedBytesPerSec: 0,
-      mode: file.size > 10 * 1024 * 1024 ? 'multipart' : 'single',
-      abortController: new AbortController(),
-    }));
+    setTasks((prev) => {
+      const existingQueuedKeys = new Set(
+        prev
+          .filter((t) => t.status === 'queued')
+          .map((t) => `${t.file.name}:${t.file.size}:${t.file.lastModified}`)
+      );
 
-    setTasks((prev) => [...prev, ...newTasks]);
-    newTasks.forEach((task) => startUpload(task));
+      const newTasks: UploadTask[] = [];
+      for (const file of Array.from(files)) {
+        const key = `${file.name}:${file.size}:${file.lastModified}`;
+        if (existingQueuedKeys.has(key)) continue;
+        existingQueuedKeys.add(key);
+
+        newTasks.push({
+          id: Math.random().toString(36).substring(2, 9),
+          file,
+          folderId,
+          status: 'queued',
+          progress: 0,
+          bytesUploaded: 0,
+          totalBytes: file.size,
+          speedBytesPerSec: 0,
+          mode: file.size > 10 * 1024 * 1024 ? 'multipart' : 'single',
+          abortController: new AbortController(),
+        });
+      }
+
+      return newTasks.length > 0 ? [...prev, ...newTasks] : prev;
+    });
   };
 
   const startUpload = async (task: UploadTask) => {
@@ -180,6 +205,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     }
   };
 
+  const startAllQueued = () => {
+    const queuedTasks = tasks.filter((t) => t.status === 'queued');
+    queuedTasks.forEach((task) => startUpload(task));
+  };
+
   const retryTask = (task: UploadTask) => {
     const updated = {
       ...task,
@@ -196,6 +226,14 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     setTasks((prev) => prev.filter((t) => t.id !== task.id));
   };
 
+  const clearFinished = () => {
+    setTasks((prev) => prev.filter((t) => t.status === 'queued' || t.status === 'uploading'));
+  };
+
+  const queuedCount = tasks.filter((t) => t.status === 'queued').length;
+  const uploadingCount = tasks.filter((t) => t.status === 'uploading').length;
+  const finishedCount = tasks.filter((t) => t.status === 'done' || t.status === 'error').length;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xl p-2 sm:p-4 animate-fade-in"
@@ -205,7 +243,6 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="relative flex flex-col w-full max-w-2xl max-h-[90dvh] rounded-2xl bg-zinc-950 border border-white/10 shadow-[0_24px_50px_rgba(0,0,0,0.9)] overflow-hidden animate-scale-in"
       >
-        {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.07] px-4 sm:px-6 py-3.5 sm:py-4 bg-zinc-900/50">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-semibold text-white tracking-tight truncate">
@@ -219,7 +256,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                   <span aria-hidden="true">·</span>
                 </>
               )}
-              <span>Any file type supported with original bytes preserved.</span>
+              <span>Select multiple files, then upload together.</span>
             </p>
           </div>
           <button
@@ -231,8 +268,18 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           </button>
         </div>
 
-        {/* Dropzone */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              handleFilesAdded(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -245,66 +292,103 @@ export const UploadModal: React.FC<UploadModalProps> = ({
               handleFilesAdded(e.dataTransfer.files);
             }}
             onClick={() => fileInputRef.current?.click()}
-            className={`group relative flex flex-col items-center justify-center p-8 sm:p-10 border-2 border-dashed rounded-2xl transition-all duration-200 cursor-pointer ${
+            className={`group relative flex ${
+              tasks.length > 0
+                ? 'flex-row items-center justify-between gap-3 px-4 py-3'
+                : 'flex-col items-center justify-center p-7 sm:p-10'
+            } border-2 border-dashed rounded-2xl transition-all duration-200 cursor-pointer ${
               isDragging
                 ? 'border-emerald-400 bg-emerald-500/10 scale-[0.99]'
                 : 'border-white/[0.1] bg-white/[0.015] hover:border-emerald-400/40 hover:bg-white/[0.035]'
             }`}
           >
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                handleFilesAdded(e.target.files);
-                e.target.value = '';
-              }}
-            />
-            <div className="w-12 h-12 rounded-xl bg-zinc-900/80 border border-white/10 flex items-center justify-center text-white mb-3 shadow-inner group-hover:scale-105 transition-transform">
-              <FileUp className="w-6 h-6 text-emerald-400" />
-            </div>
-            <p className="text-sm font-medium text-white text-center">
-              Drop any files here, or{' '}
-              <span className="text-emerald-400 underline underline-offset-4 decoration-emerald-500/50 group-hover:decoration-emerald-400 transition-colors">
-                browse
-              </span>
-            </p>
-            <p className="text-xs text-zinc-500 mt-1.5 text-center font-mono">
-              Videos, Images, Audio, Archives, Docs, Code & any file · Up to 5 GB
-            </p>
+            {tasks.length > 0 ? (
+              <>
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-zinc-900/80 border border-white/10 flex items-center justify-center shrink-0">
+                    <Plus className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-sm font-medium text-white truncate">
+                      Add more files to queue
+                    </p>
+                    <p className="text-[11px] text-zinc-500 font-mono truncate">
+                      Tap to pick another file or drop here
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-white/10 text-xs font-medium text-emerald-400 shrink-0">
+                  Browse
+                </span>
+              </>
+            ) : (
+              <>
+                <div className="w-12 h-12 rounded-xl bg-zinc-900/80 border border-white/10 flex items-center justify-center text-white mb-3 shadow-inner group-hover:scale-105 transition-transform">
+                  <FileUp className="w-6 h-6 text-emerald-400" />
+                </div>
+                <p className="text-sm font-medium text-white text-center">
+                  Drop any files here, or{' '}
+                  <span className="text-emerald-400 underline underline-offset-4 decoration-emerald-500/50 group-hover:decoration-emerald-400 transition-colors">
+                    browse
+                  </span>
+                </p>
+                <p className="text-xs text-zinc-500 mt-1.5 text-center font-mono">
+                  Any file type · Up to 5 GB · Pick one or many before uploading
+                </p>
+              </>
+            )}
           </div>
 
-          {/* Turnstile Container (if key exists) */}
           {siteKey && (
             <div className="flex justify-center py-1">
               <div ref={turnstileContainerRef} />
             </div>
           )}
 
-          {/* Upload Queue List */}
           {tasks.length > 0 && (
-            <div className="space-y-2 mt-4">
-              <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-                Upload Queue ({tasks.length})
-              </h3>
-              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
+                  Queue ({tasks.length})
+                  {uploadingCount > 0 && (
+                    <span className="ml-2 text-sky-400 normal-case font-mono">
+                      · {uploadingCount} uploading
+                    </span>
+                  )}
+                </h3>
+                {finishedCount > 0 && (
+                  <button
+                    onClick={clearFinished}
+                    className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Clear finished</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2 max-h-56 sm:max-h-64 overflow-y-auto pr-1">
                 {tasks.map((task) => (
                   <div
                     key={task.id}
                     className="p-3 rounded-xl bg-zinc-900/60 border border-white/[0.06] space-y-2"
                   >
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2 min-w-0 pr-2">
+                    <div className="flex items-center justify-between text-xs gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span className="font-medium text-zinc-200 truncate">
-                          {truncateFilename(task.file.name, 30)}
+                          {truncateFilename(task.file.name, 28)}
                         </span>
                         <span className="text-[10px] text-zinc-500 font-mono shrink-0">
-                          {task.mode === 'multipart' ? '10MB Multi-Part' : 'Direct PUT'}
+                          {formatBytes(task.totalBytes)}
                         </span>
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
+                        {task.status === 'queued' && (
+                          <span className="text-sky-400 text-[11px] font-mono">
+                            Ready
+                          </span>
+                        )}
                         {task.status === 'uploading' && (
                           <span className="font-mono text-zinc-400 text-[11px] tabular-nums">
                             {formatSpeed(task.speedBytesPerSec)} · {task.progress}%
@@ -333,7 +417,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                         )}
                         <button
                           onClick={() => cancelTask(task)}
-                          title="Cancel"
+                          title="Remove"
                           className="p-1 rounded text-zinc-500 hover:text-zinc-300 cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -341,7 +425,6 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Progress Bar */}
                     <div className="h-1.5 w-full bg-zinc-800/80 rounded-full overflow-hidden shadow-inner">
                       <div
                         className={`h-full transition-all duration-200 ${
@@ -349,9 +432,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                             ? 'bg-emerald-400'
                             : task.status === 'error'
                             ? 'bg-rose-500'
+                            : task.status === 'queued'
+                            ? 'bg-sky-500/40'
                             : 'bg-gradient-to-r from-sky-400 to-emerald-400'
                         }`}
-                        style={{ width: `${task.progress}%` }}
+                        style={{ width: task.status === 'queued' ? '100%' : `${task.progress}%` }}
                       />
                     </div>
 
@@ -365,20 +450,39 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           )}
         </div>
 
-        {/* Footer Notice */}
-        <div className="border-t border-white/[0.07] bg-zinc-900/30 px-4 sm:px-6 py-3 flex items-center justify-between text-xs text-zinc-500">
+        <div className="border-t border-white/[0.07] bg-zinc-900/40 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500">
           <div className="flex items-center gap-1.5 text-[11px] sm:text-xs">
             <Shield className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             <span>
-              <span className="hidden sm:inline">Direct browser-to-storage transfer. </span>No account required.
+              <span className="hidden sm:inline">Direct transfer. </span>No account required.
             </span>
           </div>
-          <button
-            onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-white transition-colors shrink-0 ml-2 cursor-pointer shadow-sm"
-          >
-            Close
-          </button>
+          <div className="flex items-center gap-2 ml-auto">
+            {tasks.length > 0 && (
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-sky-400" />
+                <span>Add More</span>
+              </button>
+            )}
+            {queuedCount > 0 && (
+              <button
+                onClick={startAllQueued}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 transition-colors cursor-pointer shadow-sm"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload {queuedCount === 1 ? '1 File' : `${queuedCount} Files`}</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-white transition-colors shrink-0 cursor-pointer shadow-sm"
+            >
+              Close
+            </button>
+          </div>
         </div>
       </div>
     </div>
