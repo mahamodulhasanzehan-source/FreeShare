@@ -1,6 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { X, AlertTriangle, ArrowLeft, VolumeX } from 'lucide-react';
-import type { MediaItem } from '../types/media.ts';
+import {
+  X,
+  AlertTriangle,
+  ArrowLeft,
+  VolumeX,
+  Music,
+  File,
+  Download,
+  ExternalLink,
+  Lock,
+} from 'lucide-react';
+import type { MediaItem, FolderItem } from '../types/media.ts';
+import { formatBytes } from '../utils/formatters.ts';
 
 interface DirectPlayerProps {
   target: {
@@ -8,13 +19,24 @@ interface DirectPlayerProps {
     key?: string;
     id?: string;
   };
+  folderTokens: Record<string, string>;
+  onFolderUnlocked: (folderId: string, token: string) => void;
   onExitToMainMenu: () => void;
 }
 
-export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMainMenu }) => {
+export const DirectPlayer: React.FC<DirectPlayerProps> = ({
+  target,
+  folderTokens,
+  onFolderUnlocked,
+  onExitToMainMenu,
+}) => {
   const [item, setItem] = useState<MediaItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lockedFolder, setLockedFolder] = useState<FolderItem | null>(null);
+  const [password, setPassword] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -31,7 +53,6 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
     const video = videoRef.current;
     if (!video) return;
 
-    // Start unmuted with full volume by default
     video.muted = false;
     video.volume = 1.0;
 
@@ -42,8 +63,6 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
           setIsMuted(false);
         })
         .catch(() => {
-          // If browser restricts unmuted autoplay (e.g. mobile Safari/Chrome policy),
-          // play immediately so the video starts, and show the 'tap to unmute' hint
           video.muted = true;
           setIsMuted(true);
           video.play().catch(() => {});
@@ -81,31 +100,46 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
     };
   }, [isMuted, handleUnmute]);
 
+  const fetchResolve = useCallback(
+    (tokens: Record<string, string>) => {
+      setLoading(true);
+      setError(null);
+      setLockedFolder(null);
+
+      const query = new URLSearchParams();
+      if (target.filename) query.set('filename', target.filename);
+      if (target.key) query.set('v', target.key);
+      if (target.id) query.set('id', target.id);
+
+      fetch(`/api/resolve?${query.toString()}`, {
+        headers: {
+          'X-Folder-Tokens': JSON.stringify(tokens),
+        },
+      })
+        .then(async (res) => {
+          const data = await res.json();
+          if (res.status === 401 && data.locked && data.lockedFolder) {
+            setLockedFolder(data.lockedFolder);
+            return;
+          }
+          if (!res.ok || data.error) {
+            throw new Error(data.error || 'File not found');
+          }
+          setItem(data);
+        })
+        .catch((err) => {
+          setError(err.message || 'Unable to load file');
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+    },
+    [target.filename, target.key, target.id]
+  );
+
   useEffect(() => {
-    setLoading(true);
-    setError(null);
-
-    const query = new URLSearchParams();
-    if (target.filename) query.set('filename', target.filename);
-    if (target.key) query.set('v', target.key);
-    if (target.id) query.set('id', target.id);
-
-    fetch(`/api/resolve?${query.toString()}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('File not found');
-        return res.json();
-      })
-      .then((data) => {
-        if (data.error) throw new Error(data.error);
-        setItem(data);
-      })
-      .catch((err) => {
-        setError(err.message || 'Unable to load file');
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, [target.filename, target.key, target.id]);
+    fetchResolve(folderTokens);
+  }, [fetchResolve, folderTokens]);
 
   useEffect(() => {
     if (item?.type === 'video' && item.viewUrl) {
@@ -123,20 +157,99 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onExitToMainMenu]);
 
+  const handleUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lockedFolder) return;
+    setUnlocking(true);
+    setUnlockError(null);
+    try {
+      const res = await fetch('/api/folders/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderId: lockedFolder.id, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Incorrect password');
+      }
+      if (data.token) {
+        onFolderUnlocked(lockedFolder.id, data.token);
+        fetchResolve({ ...folderTokens, [lockedFolder.id]: data.token });
+      }
+    } catch (err: any) {
+      setUnlockError(err.message || 'Incorrect password');
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
   if (loading) {
     return (
-      <div className="fixed inset-0 z-50 w-screen h-screen bg-black flex flex-col items-center justify-center m-0 p-0 overflow-hidden select-none">
+      <div className="fixed inset-0 z-50 w-screen h-dvh bg-black flex flex-col items-center justify-center m-0 p-0 overflow-hidden select-none">
         <div className="w-8 h-8 rounded-full border-2 border-zinc-700 border-t-white animate-spin" />
+      </div>
+    );
+  }
+
+  if (lockedFolder) {
+    return (
+      <div className="fixed inset-0 z-50 w-screen h-dvh bg-black flex flex-col items-center justify-center p-6 select-none">
+        <form
+          onSubmit={handleUnlockSubmit}
+          className="max-w-sm w-full p-6 rounded-2xl bg-zinc-900/70 border border-white/10 backdrop-blur-xl space-y-4"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+              <Lock className="w-5 h-5 text-rose-400" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-white">Protected Folder</h2>
+              <p className="text-xs text-zinc-400">
+                Enter password for <span className="text-zinc-200">{lockedFolder.name}</span>
+              </p>
+            </div>
+          </div>
+
+          <input
+            type="password"
+            autoFocus
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Folder password"
+            className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-sky-500/60 focus:outline-none"
+          />
+
+          {unlockError && (
+            <p className="text-xs text-rose-400 font-mono">{unlockError}</p>
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onExitToMainMenu}
+              className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer"
+            >
+              Main Menu
+            </button>
+            <button
+              type="submit"
+              disabled={unlocking}
+              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 cursor-pointer"
+            >
+              {unlocking ? 'Unlocking...' : 'Unlock & View'}
+            </button>
+          </div>
+        </form>
       </div>
     );
   }
 
   if (error || !item) {
     return (
-      <div className="fixed inset-0 z-50 w-screen h-screen bg-black flex flex-col items-center justify-center p-6 text-center select-none">
+      <div className="fixed inset-0 z-50 w-screen h-dvh bg-black flex flex-col items-center justify-center p-6 text-center select-none">
         <div className="max-w-md w-full p-8 rounded-2xl bg-zinc-900/60 border border-white/10 backdrop-blur-xl">
           <AlertTriangle className="w-10 h-10 text-rose-400 mx-auto mb-3" />
-          <h2 className="text-base font-semibold text-white">Media Unavailable</h2>
+          <h2 className="text-base font-semibold text-white">File Unavailable</h2>
           <p className="mt-1 text-xs text-zinc-400 font-mono">{error || 'The requested file could not be found.'}</p>
           <button
             onClick={onExitToMainMenu}
@@ -155,7 +268,7 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
       onDoubleClick={onExitToMainMenu}
       className="fixed inset-0 z-50 w-screen h-screen bg-black flex items-center justify-center m-0 p-0 overflow-hidden select-none"
     >
-      {/* Top-Right Cross Button to Return to Main Menu */}
+      {/* Top-Right Cross Button */}
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -168,8 +281,8 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
         <X className="w-5 h-5 sm:w-6 sm:h-6" />
       </button>
 
-      {/* Tap to unmute hint if video is muted by default due to device/browser policy */}
-      {isMuted && (
+      {/* Tap to unmute hint */}
+      {isMuted && item.type === 'video' && (
         <button
           onClick={(e) => {
             e.stopPropagation();
@@ -182,7 +295,7 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
         </button>
       )}
 
-      <div className="w-full h-full flex items-center justify-center bg-black">
+      <div className="w-full h-full flex items-center justify-center bg-black p-4">
         {item.type === 'video' ? (
           <video
             ref={videoRef}
@@ -196,6 +309,74 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({ target, onExitToMain
             onCanPlay={attemptPlay}
             className="w-full h-full max-w-full max-h-full object-contain"
           />
+        ) : item.type === 'audio' ? (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-md w-full rounded-2xl bg-zinc-900/80 border border-white/10 p-6 sm:p-8 text-center space-y-5 backdrop-blur-xl shadow-2xl"
+          >
+            <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+              <Music className="w-8 h-8 text-emerald-400" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-semibold text-white break-all">
+                {item.originalFilename}
+              </h3>
+              <p className="text-xs text-zinc-400 font-mono mt-1">
+                {item.extension.toUpperCase()} · {formatBytes(item.size)}
+              </p>
+            </div>
+            <audio src={item.viewUrl} controls autoPlay className="w-full" />
+            {item.downloadUrl && (
+              <a
+                href={item.downloadUrl}
+                download={item.originalFilename}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Original</span>
+              </a>
+            )}
+          </div>
+        ) : item.type === 'file' ? (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-md w-full rounded-2xl bg-zinc-900/80 border border-white/10 p-6 sm:p-8 text-center space-y-5 backdrop-blur-xl shadow-2xl"
+          >
+            <div className="w-16 h-16 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center mx-auto">
+              <File className="w-8 h-8 text-sky-400" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-semibold text-white break-all">
+                {item.originalFilename}
+              </h3>
+              <p className="text-xs text-zinc-400 font-mono mt-1">
+                {item.extension.toUpperCase() || 'FILE'} · {formatBytes(item.size)}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              {item.downloadUrl && (
+                <a
+                  href={item.downloadUrl}
+                  download={item.originalFilename}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-semibold text-zinc-950 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download File</span>
+                </a>
+              )}
+              {item.viewUrl && (
+                <a
+                  href={item.viewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-semibold text-white transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Raw</span>
+                </a>
+              )}
+            </div>
+          </div>
         ) : (
           <img
             src={item.viewUrl}

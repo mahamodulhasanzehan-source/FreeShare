@@ -1,15 +1,28 @@
+export type MediaKind = 'image' | 'video' | 'audio' | 'file';
+
 export interface MediaItem {
   key: string;
+  folderId?: string | null;
   id: string;
-  type: 'image' | 'video';
+  type: MediaKind;
   originalFilename: string;
   uploadedAt: number;
   extension: string;
   size: number;
   viewUrl?: string;
   downloadUrl?: string;
+  thumbUrl?: string;
+  hasThumb?: boolean;
   isSvg: boolean;
   eTag?: string;
+}
+
+export interface FolderItem {
+  id: string;
+  name: string;
+  parentId: string | null;
+  createdAt: number;
+  hasPassword: boolean;
 }
 
 export type UploadStatus =
@@ -24,6 +37,7 @@ export type UploadStatus =
 export interface UploadTask {
   id: string;
   file: File;
+  folderId?: string | null;
   status: UploadStatus;
   progress: number;
   bytesUploaded: number;
@@ -36,7 +50,7 @@ export interface UploadTask {
   abortController?: AbortController;
 }
 
-export type FilterCategory = 'all' | 'image' | 'video';
+export type FilterCategory = 'all' | 'image' | 'video' | 'audio' | 'other';
 export type SortOrder = 'newest' | 'oldest';
 export type ViewMode = 'grid' | 'list';
 

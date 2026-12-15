@@ -51,7 +51,7 @@ In the Backblaze B2 Web Console:
 ]
 ```
 
-> **Note**: For production environments, replace `"allowedOrigins": ["*"]` with your specific Vercel deployment domain (e.g. `https://flaremedia.vercel.app`).
+> **Note**: For production environments, replace `"allowedOrigins": ["*"]` with your specific Vercel deployment domain (e.g. `https://flmedia.vercel.app`).
 > **Critical**: `exposeHeaders: ["ETag"]` is mandatory for S3 multipart uploads to finalize correctly in the browser.
 
 ---
@@ -68,7 +68,7 @@ Create a `.env` file (or set these in the Vercel Project Settings > Environment 
 | `B2_KEY_ID` | Application Key ID | `0030f9c02ff0e7a0000000003` |
 | `B2_APPLICATION_KEY` | Backblaze Application Key Secret | *(Your secret key from Backblaze)* |
 | `MAX_TOTAL_STORAGE_BYTES` | Hard ceiling for total bucket capacity | `9500000000` (~9.5 GB) |
-| `APP_BASE_URL` | Base domain for links | `https://flaremedia.vercel.app` (or empty in dev) |
+| `APP_BASE_URL` | Base domain for links | `https://flmedia.vercel.app` (or empty in dev) |
 | `VITE_TURNSTILE_SITE_KEY` | Cloudflare Turnstile public site key | *(Optional in dev)* |
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile server secret | *(Optional in dev)* |
 

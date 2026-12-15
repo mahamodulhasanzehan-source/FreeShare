@@ -1,22 +1,43 @@
 import type { UploadTask } from '../types/media.ts';
+import { generateClientThumbnail } from './thumbnailGenerator.ts';
 
 const CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB
 const MAX_CONCURRENT_PARTS = 3;
 const MAX_RETRIES = 3;
 
+async function uploadThumbnailBlob(thumbUploadUrl: string | undefined, blob: Blob | null): Promise<void> {
+  if (!thumbUploadUrl || !blob) return;
+  try {
+    await fetch(thumbUploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'image/jpeg',
+      },
+      body: blob,
+    });
+  } catch {}
+}
+
 export async function uploadSingleFile(
   task: UploadTask,
   turnstileToken: string | undefined,
-  onProgress: (bytesUploaded: number, totalBytes: number, speed: number) => void
+  onProgress: (bytesUploaded: number, totalBytes: number, speed: number) => void,
+  folderTokens: Record<string, string> = {}
 ): Promise<{ key: string }> {
-  // 1. Presign
+  const thumbBlob = await generateClientThumbnail(task.file);
+
   const res = await fetch('/api/upload/presign', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Folder-Tokens': JSON.stringify(folderTokens),
+    },
     body: JSON.stringify({
       filename: task.file.name,
       mimeType: task.file.type || 'application/octet-stream',
       sizeBytes: task.file.size,
+      folderId: task.folderId || null,
+      hasThumb: Boolean(thumbBlob),
       turnstileToken,
     }),
   });
@@ -26,13 +47,19 @@ export async function uploadSingleFile(
     throw new Error(data.error || 'Failed to get upload authorization');
   }
 
-  const { uploadUrl, key } = await res.json();
+  const { uploadUrl, thumbUploadUrl, key } = await res.json();
   const startTime = Date.now();
 
-  // 2. Direct PUT to Backblaze
-  return new Promise((resolve, reject) => {
+  const thumbPromise = uploadThumbnailBlob(thumbUploadUrl, thumbBlob);
+
+  const uploadPromise = new Promise<{ key: string }>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    task.abortController?.signal.addEventListener('abort', () => xhr.abort());
+    const onAbort = () => xhr.abort();
+    task.abortController?.signal.addEventListener('abort', onAbort, { once: true });
+
+    const cleanup = () => {
+      task.abortController?.signal.removeEventListener('abort', onAbort);
+    };
 
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable) {
@@ -43,6 +70,7 @@ export async function uploadSingleFile(
     };
 
     xhr.onload = () => {
+      cleanup();
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve({ key });
       } else {
@@ -50,32 +78,47 @@ export async function uploadSingleFile(
       }
     };
 
-    xhr.onerror = () => reject(new Error('Network error during file upload'));
-    xhr.onabort = () => reject(new Error('Upload cancelled'));
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error('Network or CORS error during file upload'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new Error('Upload cancelled'));
+    };
 
     xhr.open('PUT', uploadUrl);
     xhr.setRequestHeader('Content-Type', task.file.type || 'application/octet-stream');
     xhr.send(task.file);
   });
+
+  const [result] = await Promise.all([uploadPromise, thumbPromise]);
+  return result;
 }
 
 export async function uploadMultipartFile(
   task: UploadTask,
   turnstileToken: string | undefined,
-  onProgress: (bytesUploaded: number, totalBytes: number, speed: number) => void
+  onProgress: (bytesUploaded: number, totalBytes: number, speed: number) => void,
+  folderTokens: Record<string, string> = {}
 ): Promise<{ key: string }> {
   const file = task.file;
   const totalBytes = file.size;
   const numParts = Math.ceil(totalBytes / CHUNK_SIZE);
+  const thumbBlob = await generateClientThumbnail(file);
 
-  // 1. Start multipart upload
   const startRes = await fetch('/api/upload/multipart/start', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Folder-Tokens': JSON.stringify(folderTokens),
+    },
     body: JSON.stringify({
       filename: file.name,
       mimeType: file.type || 'application/octet-stream',
       sizeBytes: totalBytes,
+      folderId: task.folderId || null,
+      hasThumb: Boolean(thumbBlob),
       turnstileToken,
     }),
   });
@@ -85,9 +128,18 @@ export async function uploadMultipartFile(
     throw new Error(data.error || 'Failed to initiate multipart upload');
   }
 
-  const { key, uploadId } = await startRes.json();
+  const { key, uploadId, thumbUploadUrl } = await startRes.json();
+  if (!uploadId) {
+    throw new Error('Failed to obtain multipart upload ID');
+  }
   task.key = key;
   task.uploadId = uploadId;
+
+  const thumbPromise = uploadThumbnailBlob(thumbUploadUrl, thumbBlob);
+
+  const internalAbort = new AbortController();
+  const onTaskAbort = () => internalAbort.abort();
+  task.abortController?.signal.addEventListener('abort', onTaskAbort, { once: true });
 
   const partProgress = new Array(numParts).fill(0);
   const completedParts: Array<{ PartNumber: number; ETag: string }> = [];
@@ -109,9 +161,11 @@ export async function uploadMultipartFile(
     let lastError: any = null;
 
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      if (task.abortController?.signal.aborted) {
+      if (internalAbort.signal.aborted) {
         throw new Error('Upload cancelled');
       }
+
+      partProgress[partNumber - 1] = 0;
 
       try {
         // Sign part URL
@@ -119,7 +173,7 @@ export async function uploadMultipartFile(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ key, uploadId, partNumber }),
-          signal: task.abortController?.signal,
+          signal: internalAbort.signal,
         });
 
         if (!signRes.ok) {
@@ -131,7 +185,12 @@ export async function uploadMultipartFile(
         // Upload chunk directly to B2
         const eTag = await new Promise<string>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
-          task.abortController?.signal.addEventListener('abort', () => xhr.abort());
+          const onAbort = () => xhr.abort();
+          internalAbort.signal.addEventListener('abort', onAbort, { once: true });
+
+          const cleanup = () => {
+            internalAbort.signal.removeEventListener('abort', onAbort);
+          };
 
           xhr.upload.onprogress = (evt) => {
             if (evt.lengthComputable) {
@@ -141,6 +200,7 @@ export async function uploadMultipartFile(
           };
 
           xhr.onload = () => {
+            cleanup();
             if (xhr.status >= 200 && xhr.status < 300) {
               const rawEtag = xhr.getResponseHeader('ETag') || xhr.getResponseHeader('etag') || '';
               const cleanedEtag = rawEtag.replace(/^"|"$/g, '');
@@ -154,8 +214,14 @@ export async function uploadMultipartFile(
             }
           };
 
-          xhr.onerror = () => reject(new Error(`Network error on part #${partNumber}`));
-          xhr.onabort = () => reject(new Error('Upload cancelled'));
+          xhr.onerror = () => {
+            cleanup();
+            reject(new Error(`Network or CORS error on part #${partNumber}`));
+          };
+          xhr.onabort = () => {
+            cleanup();
+            reject(new Error('Upload cancelled'));
+          };
 
           xhr.open('PUT', uploadUrl);
           xhr.send(chunk);
@@ -167,7 +233,8 @@ export async function uploadMultipartFile(
         return;
       } catch (err: any) {
         lastError = err;
-        if (task.abortController?.signal.aborted) {
+        partProgress[partNumber - 1] = 0;
+        if (internalAbort.signal.aborted) {
           throw err;
         }
         // Wait exponential backoff before retry
@@ -189,7 +256,7 @@ export async function uploadMultipartFile(
 
       const launchNext = () => {
         if (isDone) return;
-        if (task.abortController?.signal.aborted) {
+        if (internalAbort.signal.aborted) {
           isDone = true;
           reject(new Error('Upload cancelled'));
           return;
@@ -212,6 +279,7 @@ export async function uploadMultipartFile(
             .catch((err) => {
               if (!isDone) {
                 isDone = true;
+                internalAbort.abort();
                 reject(err);
               }
             });
@@ -237,8 +305,10 @@ export async function uploadMultipartFile(
       throw new Error(data.error || 'Failed to complete multipart upload');
     }
 
+    await thumbPromise;
     return { key };
   } catch (err: any) {
+    internalAbort.abort();
     // Attempt abort cleanup on failure
     fetch('/api/upload/multipart/abort', {
       method: 'POST',
@@ -246,5 +316,7 @@ export async function uploadMultipartFile(
       body: JSON.stringify({ key, uploadId }),
     }).catch(() => {});
     throw err;
+  } finally {
+    task.abortController?.signal.removeEventListener('abort', onTaskAbort);
   }
 }

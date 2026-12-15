@@ -24,6 +24,8 @@ export function getS3Client(): S3Client {
         secretAccessKey: b2Config.applicationKey,
       },
       forcePathStyle: true,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     });
   }
   return clientInstance;

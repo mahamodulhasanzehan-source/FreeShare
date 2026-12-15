@@ -1,45 +1,113 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, Upload, FileUp, AlertCircle, CheckCircle2, RotateCcw, Shield, Layers } from 'lucide-react';
+import { X, FileUp, AlertCircle, CheckCircle2, RotateCcw, Shield, Folder } from 'lucide-react';
 import type { UploadTask } from '../types/media.ts';
-import { formatBytes, formatSpeed, truncateFilename } from '../utils/formatters.ts';
+import { formatSpeed, truncateFilename } from '../utils/formatters.ts';
 import { uploadSingleFile, uploadMultipartFile } from '../utils/s3Uploader.ts';
 
 interface UploadModalProps {
   isOpen: boolean;
+  folderId?: string | null;
+  folderName?: string | null;
+  folderTokens?: Record<string, string>;
   onClose: () => void;
   onUploadSuccess: () => void;
 }
 
-export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUploadSuccess }) => {
+export const UploadModal: React.FC<UploadModalProps> = ({
+  isOpen,
+  folderId = null,
+  folderName = null,
+  folderTokens = {},
+  onClose,
+  onUploadSuccess,
+}) => {
   const [tasks, setTasks] = useState<UploadTask[]>([]);
   const [isDragging, setIsDragging] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(undefined);
+  const turnstileTokenRef = useRef<string | undefined>(undefined);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
+  const turnstileWaitersRef = useRef<Array<(token: string) => void>>([]);
   const turnstileContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const siteKey = (import.meta as any).env?.VITE_TURNSTILE_SITE_KEY || '';
 
-  // Initialize Turnstile widget if site key exists
   useEffect(() => {
-    if (!isOpen || !siteKey || !(window as any).turnstile) return;
+    if (!isOpen || !siteKey || !(window as any).turnstile) {
+      turnstileTokenRef.current = undefined;
+      turnstileWidgetIdRef.current = null;
+      turnstileWaitersRef.current = [];
+      return;
+    }
 
     const timer = setTimeout(() => {
       if (turnstileContainerRef.current) {
         turnstileContainerRef.current.innerHTML = '';
         try {
-          (window as any).turnstile.render(turnstileContainerRef.current, {
-            sitekey: siteKey,
-            theme: 'dark',
-            callback: (token: string) => {
-              setTurnstileToken(token);
-            },
-          });
-        } catch (e) {}
+          turnstileWidgetIdRef.current = (window as any).turnstile.render(
+            turnstileContainerRef.current,
+            {
+              sitekey: siteKey,
+              theme: 'dark',
+              callback: (token: string) => {
+                const nextWaiter = turnstileWaitersRef.current.shift();
+                if (nextWaiter) {
+                  nextWaiter(token);
+                  if (turnstileWidgetIdRef.current && (window as any).turnstile) {
+                    (window as any).turnstile.reset(turnstileWidgetIdRef.current);
+                  }
+                } else {
+                  turnstileTokenRef.current = token;
+                }
+              },
+              'expired-callback': () => {
+                turnstileTokenRef.current = undefined;
+              },
+            }
+          );
+        } catch {}
       }
     }, 100);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      turnstileWaitersRef.current = [];
+    };
   }, [isOpen, siteKey]);
+
+  const consumeTurnstileToken = async (signal?: AbortSignal): Promise<string | undefined> => {
+    if (!siteKey) return undefined;
+
+    if (turnstileTokenRef.current) {
+      const tok = turnstileTokenRef.current;
+      turnstileTokenRef.current = undefined;
+      if (turnstileWidgetIdRef.current && (window as any).turnstile) {
+        try {
+          (window as any).turnstile.reset(turnstileWidgetIdRef.current);
+        } catch {}
+      }
+      return tok;
+    }
+
+    return new Promise<string>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error('Upload cancelled'));
+        return;
+      }
+
+      const waiter = (tok: string) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(tok);
+      };
+
+      const onAbort = () => {
+        turnstileWaitersRef.current = turnstileWaitersRef.current.filter((w) => w !== waiter);
+        reject(new Error('Upload cancelled'));
+      };
+
+      signal?.addEventListener('abort', onAbort, { once: true });
+      turnstileWaitersRef.current.push(waiter);
+    });
+  };
 
   if (!isOpen) return null;
 
@@ -49,6 +117,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUpl
     const newTasks: UploadTask[] = Array.from(files).map((file) => ({
       id: Math.random().toString(36).substring(2, 9),
       file,
+      folderId,
       status: 'queued',
       progress: 0,
       bytesUploaded: 0,
@@ -64,7 +133,19 @@ export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUpl
 
   const startUpload = async (task: UploadTask) => {
     setTasks((prev) =>
-      prev.map((t) => (t.id === task.id ? { ...t, status: 'uploading', errorMsg: undefined } : t))
+      prev.map((t) =>
+        t.id === task.id
+          ? {
+              ...t,
+              status: 'uploading',
+              progress: 0,
+              bytesUploaded: 0,
+              speedBytesPerSec: 0,
+              errorMsg: undefined,
+              abortController: task.abortController,
+            }
+          : t
+      )
     );
 
     const onProgress = (uploaded: number, total: number, speed: number) => {
@@ -79,10 +160,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUpl
     };
 
     try {
+      const token = await consumeTurnstileToken(task.abortController?.signal);
       if (task.mode === 'multipart') {
-        await uploadMultipartFile(task, turnstileToken, onProgress);
+        await uploadMultipartFile(task, token, onProgress, folderTokens);
       } else {
-        await uploadSingleFile(task, turnstileToken, onProgress);
+        await uploadSingleFile(task, token, onProgress, folderTokens);
       }
 
       setTasks((prev) =>
@@ -121,19 +203,29 @@ export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUpl
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative flex flex-col w-full max-w-2xl max-h-[92vh] rounded-2xl bg-zinc-950/90 border border-white/10 shadow-[0_24px_50px_rgba(0,0,0,0.9)] overflow-hidden backdrop-blur-2xl animate-scale-in"
+        className="relative flex flex-col w-full max-w-2xl max-h-[90dvh] rounded-2xl bg-zinc-950 border border-white/10 shadow-[0_24px_50px_rgba(0,0,0,0.9)] overflow-hidden animate-scale-in"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/[0.07] px-4 sm:px-6 py-3.5 sm:py-4 bg-zinc-900/40">
-          <div>
-            <h2 className="text-sm sm:text-base font-semibold text-white tracking-tight">Upload Media</h2>
-            <p className="text-[11px] sm:text-xs text-zinc-400 mt-0.5">
-              Direct transfer to private storage. Original bytes preserved with zero transcoding.
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-4 sm:px-6 py-3.5 sm:py-4 bg-zinc-900/50">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-semibold text-white tracking-tight truncate">
+              {folderName ? `Upload to "${folderName}"` : 'Upload Files'}
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5 flex items-center gap-1.5">
+              {folderName && (
+                <>
+                  <Folder className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="font-mono text-sky-300">/{folderName}</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span>Any file type supported with original bytes preserved.</span>
             </p>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            aria-label="Close upload modal"
+            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -155,26 +247,31 @@ export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUpl
             onClick={() => fileInputRef.current?.click()}
             className={`group relative flex flex-col items-center justify-center p-8 sm:p-10 border-2 border-dashed rounded-2xl transition-all duration-200 cursor-pointer ${
               isDragging
-                ? 'border-white bg-white/[0.08] scale-[0.99]'
-                : 'border-white/[0.1] bg-white/[0.015] hover:border-white/25 hover:bg-white/[0.035]'
+                ? 'border-emerald-400 bg-emerald-500/10 scale-[0.99]'
+                : 'border-white/[0.1] bg-white/[0.015] hover:border-emerald-400/40 hover:bg-white/[0.035]'
             }`}
           >
             <input
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/*,video/*,.svg"
               className="hidden"
-              onChange={(e) => handleFilesAdded(e.target.files)}
+              onChange={(e) => {
+                handleFilesAdded(e.target.files);
+                e.target.value = '';
+              }}
             />
             <div className="w-12 h-12 rounded-xl bg-zinc-900/80 border border-white/10 flex items-center justify-center text-white mb-3 shadow-inner group-hover:scale-105 transition-transform">
-              <FileUp className="w-6 h-6 text-zinc-300" />
+              <FileUp className="w-6 h-6 text-emerald-400" />
             </div>
             <p className="text-sm font-medium text-white text-center">
-              Drop images or videos here, or <span className="text-zinc-300 underline underline-offset-4 decoration-zinc-600 group-hover:decoration-white transition-colors">browse</span>
+              Drop any files here, or{' '}
+              <span className="text-emerald-400 underline underline-offset-4 decoration-emerald-500/50 group-hover:decoration-emerald-400 transition-colors">
+                browse
+              </span>
             </p>
             <p className="text-xs text-zinc-500 mt-1.5 text-center font-mono">
-              JPEG, PNG, WebP, GIF, SVG, AVIF, MP4, WebM, MOV · Up to 5 GB
+              Videos, Images, Audio, Archives, Docs, Code & any file · Up to 5 GB
             </p>
           </div>
 
@@ -252,7 +349,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUpl
                             ? 'bg-emerald-400'
                             : task.status === 'error'
                             ? 'bg-rose-500'
-                            : 'bg-gradient-to-r from-zinc-300 to-white'
+                            : 'bg-gradient-to-r from-sky-400 to-emerald-400'
                         }`}
                         style={{ width: `${task.progress}%` }}
                       />
@@ -272,7 +369,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({ isOpen, onClose, onUpl
         <div className="border-t border-white/[0.07] bg-zinc-900/30 px-4 sm:px-6 py-3 flex items-center justify-between text-xs text-zinc-500">
           <div className="flex items-center gap-1.5 text-[11px] sm:text-xs">
             <Shield className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-            <span><span className="hidden sm:inline">Direct browser-to-storage transfer. </span>No account required.</span>
+            <span>
+              <span className="hidden sm:inline">Direct browser-to-storage transfer. </span>No account required.
+            </span>
           </div>
           <button
             onClick={onClose}

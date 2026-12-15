@@ -2,6 +2,8 @@ import {
   ListObjectsV2Command,
   GetObjectCommand,
   PutObjectCommand,
+  DeleteObjectCommand,
+  CopyObjectCommand,
   CreateMultipartUploadCommand,
   UploadPartCommand,
   CompleteMultipartUploadCommand,
@@ -10,97 +12,197 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getS3Client, b2Config, isB2Configured } from './s3Client.ts';
-import { encodeMediaKey, decodeMediaKey } from './keyCodec.ts';
+import { encodeMediaKey, decodeMediaKey, rebuildKeyForFolder, getThumbKey } from './keyCodec.ts';
 import { verifyTurnstileToken } from './turnstile.ts';
-import { validateFileType, validateFileSize, getBucketStorageUsage } from './storageLimits.ts';
+import {
+  validateFileType,
+  validateFileSize,
+  getBucketStorageUsage,
+  adjustStorageCache,
+  invalidateStorageCache,
+} from './storageLimits.ts';
+import {
+  toPublicFolder,
+  verifyFolderChainAccess,
+  isValidFolderId,
+} from './folderStore.ts';
+
+function validateMediaKeyPath(key: unknown): key is string {
+  return (
+    typeof key === 'string' &&
+    key.startsWith('v1/') &&
+    !key.includes('..') &&
+    key.length > 5
+  );
+}
+
+function buildContentDisposition(filename: string): string {
+  const cleanFilename = filename.replace(/["\r\n]/g, '_');
+  const asciiFallback = cleanFilename.replace(/[^\x20-\x7E]/g, '_').replace(/;/g, '_');
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(cleanFilename)}`;
+}
 
 export async function handleListMedia(params: {
   limit?: number;
+  offset?: number;
   continuationToken?: string;
   filter?: string;
   sort?: string;
   search?: string;
+  folderId?: string | null;
+  folderTokens?: Record<string, string>;
 }) {
   if (!isB2Configured()) {
     return {
       items: [],
+      folders: [],
+      allFolders: [],
+      breadcrumbs: [],
+      totalItems: 0,
+      hasMore: false,
+      nextOffset: 0,
       nextContinuationToken: null,
       configured: false,
       message: 'Backblaze B2 is not configured. Set B2_APPLICATION_KEY in .env.',
     };
   }
 
+  const folderId = params.folderId ? params.folderId.trim() : null;
+  const folderTokens = params.folderTokens || {};
+
+  const access = await verifyFolderChainAccess(folderId, folderTokens);
+  const publicAllFolders = access.allFolders.map(toPublicFolder);
+
+  if (!access.allowed) {
+    return {
+      locked: true,
+      lockedFolder: access.lockedFolder,
+      breadcrumbs: access.chain,
+      items: [],
+      folders: [],
+      allFolders: publicAllFolders,
+      totalItems: 0,
+      hasMore: false,
+      nextOffset: 0,
+      nextContinuationToken: null,
+      configured: true,
+    };
+  }
+
   const s3 = getS3Client();
-  const limit = Math.min(Math.max(params.limit || 24, 1), 60);
+  const limit = Math.min(Math.max(params.limit || 48, 1), 120);
+  const offset = Math.max(params.offset || 0, 0);
+  const listPrefix = folderId ? `v1/f/${folderId}/` : 'v1/';
 
-  const command = new ListObjectsV2Command({
-    Bucket: b2Config.bucket,
-    Prefix: 'v1/',
-    MaxKeys: 100, // Fetch up to 100 keys to account for client filtering
-    ContinuationToken: params.continuationToken || undefined,
-  });
+  const contents: Array<{ Key?: string; LastModified?: Date; Size?: number; ETag?: string }> = [];
+  let s3Continuation = params.continuationToken || undefined;
+  let pagesRead = 0;
 
-  const response = await s3.send(command);
-  const contents = response.Contents || [];
+  do {
+    const listResponse: any = await s3.send(
+      new ListObjectsV2Command({
+        Bucket: b2Config.bucket,
+        Prefix: listPrefix,
+        Delimiter: '/',
+        MaxKeys: 1000,
+        ContinuationToken: s3Continuation,
+      })
+    );
+    if (listResponse.Contents) {
+      contents.push(...listResponse.Contents);
+    }
+    s3Continuation = listResponse.NextContinuationToken;
+    pagesRead++;
+  } while (s3Continuation && pagesRead < 5);
 
   const filter = params.filter || 'all';
   const search = (params.search || '').trim().toLowerCase();
   const sort = params.sort || 'newest';
 
-  // Decode keys
-  let decoded = contents.map((item) => {
-    const meta = decodeMediaKey(item.Key || '', item.LastModified);
-    return {
-      ...meta,
-      size: item.Size || 0,
-      eTag: item.ETag || '',
-    };
-  });
+  let childFolders = publicAllFolders.filter((f) => (f.parentId || null) === folderId);
 
-  // Filter by media category
+  if (search) {
+    childFolders = childFolders.filter((f) => f.name.toLowerCase().includes(search));
+  }
+
+  let decoded = contents
+    .filter((item) => item.Key && !item.Key.endsWith('/'))
+    .map((item) => {
+      const meta = decodeMediaKey(item.Key || '', item.LastModified);
+      return {
+        ...meta,
+        size: item.Size || 0,
+        eTag: item.ETag || '',
+      };
+    });
+
   if (filter === 'image') {
     decoded = decoded.filter((i) => i.type === 'image');
   } else if (filter === 'video') {
     decoded = decoded.filter((i) => i.type === 'video');
+  } else if (filter === 'audio') {
+    decoded = decoded.filter((i) => i.type === 'audio');
+  } else if (filter === 'other') {
+    decoded = decoded.filter((i) => i.type === 'file');
   }
 
-  // Filter by search query
   if (search) {
     decoded = decoded.filter((i) => i.originalFilename.toLowerCase().includes(search));
   }
 
-  // Sort if oldest is requested
   if (sort === 'oldest') {
     decoded.sort((a, b) => a.uploadedAt - b.uploadedAt);
   } else {
-    // S3 v1 inverted keys are already newest first, but ensure strict sort
     decoded.sort((a, b) => b.uploadedAt - a.uploadedAt);
   }
 
-  // Slice to limit
-  const pageItems = decoded.slice(0, limit);
+  const totalItems = decoded.length;
+  const pageItems = decoded.slice(offset, offset + limit);
+  const nextOffset = offset + pageItems.length;
+  const hasMore = nextOffset < totalItems;
 
-  // Generate on-demand presigned view URLs ONLY for the page items
   const itemsWithUrls = await Promise.all(
     pageItems.map(async (item) => {
       try {
-        const getCommand = new GetObjectCommand({
-          Bucket: b2Config.bucket,
-          Key: item.key,
-        });
-        // Presign for 1 hour (3600s)
-        const viewUrl = await getSignedUrl(s3, getCommand, { expiresIn: 3600 });
-        const isSvg = item.extension === 'svg';
+        const thumbPromise = item.hasThumb
+          ? getSignedUrl(
+              s3,
+              new GetObjectCommand({ Bucket: b2Config.bucket, Key: getThumbKey(item.id) }),
+              { expiresIn: 3600 }
+            )
+          : Promise.resolve(undefined);
+
+        const [viewUrl, downloadUrl, thumbUrl] = await Promise.all([
+          getSignedUrl(
+            s3,
+            new GetObjectCommand({ Bucket: b2Config.bucket, Key: item.key }),
+            { expiresIn: 3600 }
+          ),
+          getSignedUrl(
+            s3,
+            new GetObjectCommand({
+              Bucket: b2Config.bucket,
+              Key: item.key,
+              ResponseContentDisposition: buildContentDisposition(item.originalFilename),
+            }),
+            { expiresIn: 3600 }
+          ),
+          thumbPromise,
+        ]);
 
         return {
           ...item,
           viewUrl,
-          isSvg,
+          downloadUrl,
+          thumbUrl,
+          isSvg: item.extension === 'svg',
         };
-      } catch (err) {
+      } catch {
         return {
           ...item,
           viewUrl: '',
+          downloadUrl: '',
+          thumbUrl: undefined,
           isSvg: item.extension === 'svg',
         };
       }
@@ -109,13 +211,20 @@ export async function handleListMedia(params: {
 
   return {
     items: itemsWithUrls,
-    nextContinuationToken: response.NextContinuationToken || null,
+    folders: childFolders,
+    allFolders: publicAllFolders,
+    breadcrumbs: access.chain,
+    totalItems,
+    hasMore,
+    nextOffset,
+    nextContinuationToken: s3Continuation || null,
     configured: true,
+    locked: false,
   };
 }
 
 export async function handleResolveMedia(
-  params: { key?: string; id?: string; filename?: string } | string,
+  params: { key?: string; id?: string; filename?: string; folderTokens?: Record<string, string> } | string,
   idArg?: string
 ) {
   if (!isB2Configured()) {
@@ -127,8 +236,8 @@ export async function handleResolveMedia(
   let targetKey = typeof params === 'string' ? params : (params.key || '');
   let targetId = typeof params === 'object' ? params.id : idArg;
   let targetFilename = typeof params === 'object' ? (params.filename || '') : '';
+  const folderTokens = typeof params === 'object' ? (params.folderTokens || {}) : {};
 
-  // If targetKey is not an explicit v1/ key, treat it as filename or ID
   if (targetKey && !targetKey.startsWith('v1/')) {
     if (!targetFilename && targetKey.includes('.')) {
       targetFilename = targetKey;
@@ -139,7 +248,6 @@ export async function handleResolveMedia(
 
   let finalKey = targetKey.startsWith('v1/') ? targetKey : '';
 
-  // If not an exact S3 key, resolve from bucket by ID or filename
   if (!finalKey) {
     let continuationToken: string | undefined = undefined;
     let foundKey: string | null = null;
@@ -158,13 +266,11 @@ export async function handleResolveMedia(
         if (!item.Key) continue;
         const decoded = decodeMediaKey(item.Key, item.LastModified);
 
-        // Priority 1: Match by unique ID
         if (targetId && decoded.id === targetId) {
           foundKey = item.Key;
           break;
         }
 
-        // Priority 2: Match by exact filename
         if (
           targetFilename &&
           decoded.originalFilename.toLowerCase() === targetFilename.toLowerCase()
@@ -173,7 +279,6 @@ export async function handleResolveMedia(
           break;
         }
 
-        // Priority 3: Match if key ends with or contains targetKey or filename
         if (targetKey && (item.Key === targetKey || item.Key.endsWith(targetKey) || item.Key.includes(targetKey))) {
           foundKey = item.Key;
           break;
@@ -193,7 +298,18 @@ export async function handleResolveMedia(
     throw new Error('Media file not found.');
   }
 
-  // Verify object existence
+  const decodedKey = decodeMediaKey(finalKey);
+  if (decodedKey.folderId) {
+    const access = await verifyFolderChainAccess(decodedKey.folderId, folderTokens);
+    if (!access.allowed) {
+      return {
+        locked: true,
+        lockedFolder: access.lockedFolder,
+        folderId: decodedKey.folderId,
+      };
+    }
+  }
+
   const head = await s3.send(
     new HeadObjectCommand({
       Bucket: b2Config.bucket,
@@ -202,22 +318,23 @@ export async function handleResolveMedia(
   );
 
   const decoded = decodeMediaKey(finalKey, head.LastModified);
-  const cleanFilename = decoded.originalFilename.replace(/["\r\n]/g, '_');
 
-  // Inline view URL
-  const viewCommand = new GetObjectCommand({
-    Bucket: b2Config.bucket,
-    Key: finalKey,
-  });
-  const viewUrl = await getSignedUrl(s3, viewCommand, { expiresIn: 3600 });
-
-  // Download URL with attachment header forcing original filename
-  const downloadCommand = new GetObjectCommand({
-    Bucket: b2Config.bucket,
-    Key: finalKey,
-    ResponseContentDisposition: `attachment; filename="${encodeURIComponent(cleanFilename)}"`,
-  });
-  const downloadUrl = await getSignedUrl(s3, downloadCommand, { expiresIn: 3600 });
+  const [viewUrl, downloadUrl] = await Promise.all([
+    getSignedUrl(
+      s3,
+      new GetObjectCommand({ Bucket: b2Config.bucket, Key: finalKey }),
+      { expiresIn: 3600 }
+    ),
+    getSignedUrl(
+      s3,
+      new GetObjectCommand({
+        Bucket: b2Config.bucket,
+        Key: finalKey,
+        ResponseContentDisposition: buildContentDisposition(decoded.originalFilename),
+      }),
+      { expiresIn: 3600 }
+    ),
+  ]);
 
   return {
     ...decoded,
@@ -226,6 +343,7 @@ export async function handleResolveMedia(
     viewUrl,
     downloadUrl,
     isSvg: decoded.extension === 'svg',
+    locked: false,
   };
 }
 
@@ -233,6 +351,9 @@ export async function handlePresignPut(body: {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  folderId?: string | null;
+  hasThumb?: boolean;
+  folderTokens?: Record<string, string>;
   turnstileToken?: string;
   remoteIp?: string;
 }) {
@@ -243,6 +364,14 @@ export async function handlePresignPut(body: {
   const turnstile = await verifyTurnstileToken(body.turnstileToken, body.remoteIp);
   if (!turnstile.success) {
     throw new Error(turnstile.error || 'Turnstile verification failed');
+  }
+
+  const folderId = body.folderId ? body.folderId.trim() : null;
+  if (folderId) {
+    const access = await verifyFolderChainAccess(folderId, body.folderTokens || {});
+    if (!access.allowed) {
+      throw new Error('Folder is locked. Unlock it before uploading.');
+    }
   }
 
   const typeCheck = validateFileType(body.mimeType, body.filename);
@@ -261,21 +390,46 @@ export async function handlePresignPut(body: {
   }
 
   const s3 = getS3Client();
-  const { key, id, type } = encodeMediaKey(body.filename, body.mimeType);
+  const { key, id, type, hasThumb } = encodeMediaKey(
+    body.filename,
+    body.mimeType,
+    folderId,
+    Boolean(body.hasThumb)
+  );
 
   const putCommand = new PutObjectCommand({
     Bucket: b2Config.bucket,
     Key: key,
-    ContentType: body.mimeType,
+    ContentType: body.mimeType || 'application/octet-stream',
   });
 
-  const uploadUrl = await getSignedUrl(s3, putCommand, { expiresIn: 900 });
+  const thumbPromise = hasThumb
+    ? getSignedUrl(
+        s3,
+        new PutObjectCommand({
+          Bucket: b2Config.bucket,
+          Key: getThumbKey(id),
+          ContentType: 'image/jpeg',
+          CacheControl: 'public, max-age=31536000',
+        }),
+        { expiresIn: 900 }
+      )
+    : Promise.resolve(undefined);
+
+  const [uploadUrl, thumbUploadUrl] = await Promise.all([
+    getSignedUrl(s3, putCommand, { expiresIn: 900 }),
+    thumbPromise,
+  ]);
+
+  adjustStorageCache(body.sizeBytes, 1);
 
   return {
     key,
     id,
     type,
+    folderId,
     uploadUrl,
+    thumbUploadUrl,
     method: 'PUT',
   };
 }
@@ -284,6 +438,9 @@ export async function handleMultipartStart(body: {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  folderId?: string | null;
+  hasThumb?: boolean;
+  folderTokens?: Record<string, string>;
   turnstileToken?: string;
   remoteIp?: string;
 }) {
@@ -294,6 +451,14 @@ export async function handleMultipartStart(body: {
   const turnstile = await verifyTurnstileToken(body.turnstileToken, body.remoteIp);
   if (!turnstile.success) {
     throw new Error(turnstile.error || 'Turnstile verification failed');
+  }
+
+  const folderId = body.folderId ? body.folderId.trim() : null;
+  if (folderId) {
+    const access = await verifyFolderChainAccess(folderId, body.folderTokens || {});
+    if (!access.allowed) {
+      throw new Error('Folder is locked. Unlock it before uploading.');
+    }
   }
 
   const typeCheck = validateFileType(body.mimeType, body.filename);
@@ -312,21 +477,46 @@ export async function handleMultipartStart(body: {
   }
 
   const s3 = getS3Client();
-  const { key, id, type } = encodeMediaKey(body.filename, body.mimeType);
+  const { key, id, type, hasThumb } = encodeMediaKey(
+    body.filename,
+    body.mimeType,
+    folderId,
+    Boolean(body.hasThumb)
+  );
 
   const createCommand = new CreateMultipartUploadCommand({
     Bucket: b2Config.bucket,
     Key: key,
-    ContentType: body.mimeType,
+    ContentType: body.mimeType || 'application/octet-stream',
   });
 
-  const response = await s3.send(createCommand);
+  const thumbPromise = hasThumb
+    ? getSignedUrl(
+        s3,
+        new PutObjectCommand({
+          Bucket: b2Config.bucket,
+          Key: getThumbKey(id),
+          ContentType: 'image/jpeg',
+          CacheControl: 'public, max-age=31536000',
+        }),
+        { expiresIn: 900 }
+      )
+    : Promise.resolve(undefined);
+
+  const [response, thumbUploadUrl] = await Promise.all([
+    s3.send(createCommand),
+    thumbPromise,
+  ]);
+
+  adjustStorageCache(body.sizeBytes, 1);
 
   return {
     key,
     id,
     type,
+    folderId,
     uploadId: response.UploadId,
+    thumbUploadUrl,
   };
 }
 
@@ -337,6 +527,9 @@ export async function handleMultipartSignPart(body: {
 }) {
   if (!isB2Configured()) {
     throw new Error('Backblaze B2 is not configured.');
+  }
+  if (!validateMediaKeyPath(body.key)) {
+    throw new Error('Invalid key');
   }
 
   const s3 = getS3Client();
@@ -362,6 +555,9 @@ export async function handleMultipartComplete(body: {
 }) {
   if (!isB2Configured()) {
     throw new Error('Backblaze B2 is not configured.');
+  }
+  if (!validateMediaKeyPath(body.key)) {
+    throw new Error('Invalid key');
   }
 
   const s3 = getS3Client();
@@ -389,7 +585,7 @@ export async function handleMultipartAbort(body: {
   key: string;
   uploadId: string;
 }) {
-  if (!isB2Configured()) {
+  if (!isB2Configured() || !validateMediaKeyPath(body.key)) {
     return { aborted: false };
   }
 
@@ -401,7 +597,122 @@ export async function handleMultipartAbort(body: {
   });
 
   await s3.send(abortCommand);
+  invalidateStorageCache();
   return { aborted: true };
+}
+
+export async function handleDeleteMedia(body: {
+  key: string;
+  folderTokens?: Record<string, string>;
+}) {
+  if (!isB2Configured()) {
+    throw new Error('Backblaze B2 is not configured.');
+  }
+  if (!validateMediaKeyPath(body.key)) {
+    throw new Error('Invalid file key.');
+  }
+
+  const decoded = decodeMediaKey(body.key);
+  if (decoded.folderId) {
+    const access = await verifyFolderChainAccess(decoded.folderId, body.folderTokens || {});
+    if (!access.allowed) {
+      throw new Error('Folder is locked. Unlock it before deleting files.');
+    }
+  }
+
+  const s3 = getS3Client();
+  await s3.send(
+    new DeleteObjectCommand({
+      Bucket: b2Config.bucket,
+      Key: body.key,
+    })
+  );
+
+  if (decoded.hasThumb) {
+    await s3
+      .send(
+        new DeleteObjectCommand({
+          Bucket: b2Config.bucket,
+          Key: getThumbKey(decoded.id),
+        })
+      )
+      .catch(() => {});
+  }
+
+  invalidateStorageCache();
+
+  return { deleted: true, key: body.key };
+}
+
+export async function handleMoveMedia(body: {
+  key: string;
+  targetFolderId: string | null;
+  folderTokens?: Record<string, string>;
+}) {
+  if (!isB2Configured()) {
+    throw new Error('Backblaze B2 is not configured.');
+  }
+  if (!validateMediaKeyPath(body.key)) {
+    throw new Error('Invalid file key.');
+  }
+
+  const targetFolderId = body.targetFolderId ? body.targetFolderId.trim() : null;
+  if (targetFolderId && !isValidFolderId(targetFolderId)) {
+    throw new Error('Invalid target folder ID.');
+  }
+
+  const tokens = body.folderTokens || {};
+  const decoded = decodeMediaKey(body.key);
+
+  if (decoded.folderId) {
+    const srcAccess = await verifyFolderChainAccess(decoded.folderId, tokens);
+    if (!srcAccess.allowed) {
+      throw new Error('Source folder is locked.');
+    }
+  }
+
+  if (targetFolderId) {
+    const dstAccess = await verifyFolderChainAccess(targetFolderId, tokens);
+    if (!dstAccess.allowed) {
+      return {
+        moved: false,
+        locked: true,
+        lockedFolder: dstAccess.lockedFolder,
+        error: 'Target folder is password protected. Unlock it first.',
+      };
+    }
+  }
+
+  if ((decoded.folderId || null) === targetFolderId) {
+    return { moved: true, oldKey: body.key, newKey: body.key };
+  }
+
+  const newKey = rebuildKeyForFolder(body.key, targetFolderId);
+  const encodedSourceKey = body.key.split('/').map(encodeURIComponent).join('/');
+  const s3 = getS3Client();
+
+  await s3.send(
+    new CopyObjectCommand({
+      Bucket: b2Config.bucket,
+      CopySource: `${b2Config.bucket}/${encodedSourceKey}`,
+      Key: newKey,
+      MetadataDirective: 'COPY',
+    })
+  );
+
+  await s3.send(
+    new DeleteObjectCommand({
+      Bucket: b2Config.bucket,
+      Key: body.key,
+    })
+  );
+
+  return {
+    moved: true,
+    oldKey: body.key,
+    newKey,
+    targetFolderId,
+  };
 }
 
 export async function handleStats() {

@@ -1,5 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Download, Link2, Check, Video, MoreVertical, HardDrive, FileText, Calendar } from 'lucide-react';
+import {
+  Download,
+  Link2,
+  Check,
+  Video,
+  Music,
+  File,
+  MoreVertical,
+  HardDrive,
+  FileText,
+  Calendar,
+  Trash2,
+  FolderInput,
+} from 'lucide-react';
 import type { MediaItem } from '../types/media.ts';
 import { formatBytes, formatRelativeTime } from '../utils/formatters.ts';
 
@@ -7,12 +20,32 @@ interface MediaListItemProps {
   item: MediaItem;
   onOpen: (item: MediaItem) => void;
   onCopyLink: (item: MediaItem) => void;
+  onDelete: (item: MediaItem) => void;
+  onMoveRequest: (item: MediaItem) => void;
 }
 
-export const MediaListItem: React.FC<MediaListItemProps> = ({ item, onOpen, onCopyLink }) => {
+export const MediaListItem: React.FC<MediaListItemProps> = ({
+  item,
+  onOpen,
+  onCopyLink,
+  onDelete,
+  onMoveRequest,
+}) => {
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [imgError, setImgError] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const previewUrl =
+    item.type === 'video'
+      ? item.thumbUrl
+      : item.type === 'image'
+      ? item.thumbUrl || (item.size <= 200 * 1024 ? item.viewUrl : undefined)
+      : undefined;
+
+  useEffect(() => {
+    setImgError(false);
+  }, [item.key, previewUrl]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -38,15 +71,18 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({ item, onOpen, onCo
   const handleDownload = (e: React.MouseEvent) => {
     e.stopPropagation();
     setMenuOpen(false);
-    if (item.downloadUrl) {
+    const targetUrl = item.downloadUrl || item.viewUrl;
+    if (targetUrl) {
       const a = document.createElement('a');
-      a.href = item.downloadUrl;
+      a.href = targetUrl;
       a.download = item.originalFilename;
+      if (!item.downloadUrl) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-    } else if (item.viewUrl) {
-      window.open(item.viewUrl, '_blank');
     }
   };
 
@@ -55,35 +91,69 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({ item, onOpen, onCo
     setMenuOpen((prev) => !prev);
   };
 
+  const handleDragStart = (e: React.DragEvent) => {
+    e.dataTransfer.setData('application/x-flaremedia-key', item.key);
+    e.dataTransfer.setData('text/plain', item.originalFilename);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
   return (
     <div
+      draggable
+      onDragStart={handleDragStart}
       onClick={() => onOpen(item)}
-      className="group relative flex items-center justify-between gap-3 p-2.5 sm:p-3 rounded-xl bg-zinc-900/35 hover:bg-zinc-900/75 border border-white/[0.06] hover:border-white/[0.14] transition-all duration-200 cursor-pointer shadow-sm hover:shadow-md"
+      className="group relative flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-zinc-900/45 hover:bg-zinc-900/80 border border-white/[0.07] hover:border-white/[0.16] transition-all duration-150 cursor-pointer"
     >
       {/* Left: Thumbnail & Name */}
       <div className="flex items-center gap-3 min-w-0 flex-1">
-        <div className="relative h-10 w-14 sm:h-12 sm:w-16 shrink-0 rounded-lg bg-zinc-950 overflow-hidden flex items-center justify-center border border-white/10 shadow-inner">
+        <div className="relative h-10 w-14 sm:h-11 sm:w-16 shrink-0 rounded-lg bg-zinc-950 overflow-hidden flex items-center justify-center border border-white/10">
           {item.type === 'video' ? (
-            <div className="flex items-center justify-center text-zinc-400">
-              <Video className="w-4 h-4 sm:w-5 sm:h-5 text-zinc-300" />
+            previewUrl && !imgError ? (
+              <img
+                src={previewUrl}
+                alt={item.originalFilename}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setImgError(true)}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <Video className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400" />
+            )
+          ) : item.type === 'audio' ? (
+            <Music className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
+          ) : item.type === 'file' ? (
+            <div className="flex flex-col items-center">
+              <File className="w-4 h-4 text-sky-400" />
+              <span className="text-[8px] font-mono text-zinc-400 uppercase">{item.extension}</span>
             </div>
-          ) : (
+          ) : previewUrl && !imgError ? (
             <img
-              src={item.viewUrl}
+              src={previewUrl}
               alt={item.originalFilename}
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
-              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+              onError={() => setImgError(true)}
+              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
             />
+          ) : (
+            <div className="flex flex-col items-center">
+              <FileText className="w-4 h-4 text-sky-400" />
+              <span className="text-[8px] font-mono text-zinc-400 uppercase">{item.extension}</span>
+            </div>
           )}
         </div>
 
         <div className="min-w-0 flex-1">
-          <p className="text-xs sm:text-sm font-medium text-zinc-200 truncate group-hover:text-white transition-colors">
+          <p className="text-sm font-medium text-zinc-100 truncate group-hover:text-white transition-colors">
             {item.originalFilename}
           </p>
-          <p className="text-[10px] sm:text-xs text-zinc-500 font-mono tabular-nums mt-0.5">
-            {formatRelativeTime(item.uploadedAt)}
+          <p className="text-xs text-zinc-500 font-mono tabular-nums mt-0.5 flex items-center gap-1.5">
+            <span>{formatBytes(item.size)}</span>
+            <span aria-hidden="true">·</span>
+            <span>{formatRelativeTime(item.uploadedAt)}</span>
           </p>
         </div>
       </div>
@@ -94,34 +164,37 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({ item, onOpen, onCo
           onClick={toggleMenu}
           aria-label="File options and metadata"
           title="Details and options"
-          className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-95"
+          className="p-2 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
         >
           <MoreVertical className="w-4 h-4" />
         </button>
 
-        {/* Dropdown Menu */}
         {menuOpen && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 bottom-full mb-1.5 z-40 w-52 rounded-xl bg-zinc-900/95 border border-white/10 shadow-[0_20px_48px_rgba(0,0,0,0.9)] p-2 text-xs text-zinc-300 backdrop-blur-2xl animate-scale-in"
+            className="absolute right-0 top-full mt-1.5 z-40 w-52 rounded-xl bg-zinc-900 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.85)] p-2 text-xs text-zinc-300 animate-scale-in"
           >
-            {/* Details Section */}
             <div className="space-y-1.5 pb-2 border-b border-white/[0.06] text-[11px] font-mono">
               <div className="flex items-center gap-2 text-zinc-400">
                 <HardDrive className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                <span>Size: <strong className="text-zinc-200 tabular-nums font-medium">{formatBytes(item.size)}</strong></span>
+                <span>
+                  Size: <strong className="text-zinc-200 tabular-nums font-medium">{formatBytes(item.size)}</strong>
+                </span>
               </div>
               <div className="flex items-center gap-2 text-zinc-400">
                 <FileText className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                <span>Format: <strong className="text-zinc-200 font-medium">{item.extension.toUpperCase()}</strong></span>
+                <span>
+                  Format: <strong className="text-zinc-200 font-medium">{item.extension.toUpperCase()}</strong>
+                </span>
               </div>
               <div className="flex items-center gap-2 text-zinc-400">
                 <Calendar className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                <span>Uploaded: <strong className="text-zinc-200 font-medium">{formatRelativeTime(item.uploadedAt)}</strong></span>
+                <span>
+                  Uploaded: <strong className="text-zinc-200 font-medium">{formatRelativeTime(item.uploadedAt)}</strong>
+                </span>
               </div>
             </div>
 
-            {/* Actions Section */}
             <div className="pt-1.5 space-y-1">
               <button
                 onClick={handleCopy}
@@ -136,6 +209,28 @@ export const MediaListItem: React.FC<MediaListItemProps> = ({ item, onOpen, onCo
               >
                 <Download className="w-3.5 h-3.5 text-zinc-400" />
                 <span>Download Original</span>
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                  onMoveRequest(item);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/15 text-left text-sky-300 hover:text-sky-200 transition-colors cursor-pointer"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-sky-400" />
+                <span>Move to Folder...</span>
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                  onDelete(item);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 text-left text-rose-400 hover:text-rose-300 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete File</span>
               </button>
             </div>
           </div>

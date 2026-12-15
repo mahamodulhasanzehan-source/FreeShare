@@ -1,45 +1,18 @@
 import { ListObjectsV2Command, type ListObjectsV2CommandOutput } from '@aws-sdk/client-s3';
 import { getS3Client, b2Config, isB2Configured } from './s3Client.ts';
 
-const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  'image/svg+xml',
-  'image/avif',
-  'image/bmp',
-  'video/mp4',
-  'video/webm',
-  'video/quicktime',
-  'video/x-matroska',
-  'video/ogg',
-]);
-
 const MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB hard ceiling per file
 
-export function validateFileType(mimeType: string, filename: string): { valid: boolean; error?: string } {
-  const normalizedMime = mimeType.toLowerCase();
-  if (ALLOWED_MIME_TYPES.has(normalizedMime)) {
-    return { valid: true };
+export function validateFileType(_mimeType: string, filename: string): { valid: boolean; error?: string } {
+  const trimmed = (filename || '').trim();
+  if (!trimmed || trimmed.length > 512) {
+    return { valid: false, error: 'Invalid filename.' };
   }
-
-  // Fallback by extension check
-  const ext = (filename.match(/\.([a-zA-Z0-9]+)$/)?.[1] || '').toLowerCase();
-  const allowedExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'avif', 'bmp', 'mp4', 'webm', 'mov', 'mkv'];
-  if (allowedExtensions.includes(ext)) {
-    return { valid: true };
-  }
-
-  return {
-    valid: false,
-    error: `Unsupported file type: ${mimeType || ext}. Only images and videos are allowed.`,
-  };
+  return { valid: true };
 }
 
 export function validateFileSize(sizeBytes: number): { valid: boolean; error?: string } {
-  if (sizeBytes <= 0) {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
     return { valid: false, error: 'File size must be greater than 0 bytes' };
   }
   if (sizeBytes > MAX_SINGLE_FILE_BYTES) {
@@ -48,9 +21,30 @@ export function validateFileSize(sizeBytes: number): { valid: boolean; error?: s
   return { valid: true };
 }
 
+const USAGE_CACHE_TTL_MS = 60_000;
+let cachedUsage: { usedBytes: number; fileCount: number; expiresAt: number } | null = null;
+
+export function invalidateStorageCache(): void {
+  cachedUsage = null;
+}
+
+export function adjustStorageCache(deltaBytes: number, deltaCount: number): void {
+  if (!cachedUsage) return;
+  cachedUsage.usedBytes = Math.max(0, cachedUsage.usedBytes + deltaBytes);
+  cachedUsage.fileCount = Math.max(0, cachedUsage.fileCount + deltaCount);
+}
+
 export async function getBucketStorageUsage(): Promise<{ usedBytes: number; maxBytes: number; fileCount: number }> {
   if (!isB2Configured()) {
     return { usedBytes: 0, maxBytes: b2Config.maxTotalStorageBytes, fileCount: 0 };
+  }
+
+  if (cachedUsage && Date.now() < cachedUsage.expiresAt) {
+    return {
+      usedBytes: cachedUsage.usedBytes,
+      maxBytes: b2Config.maxTotalStorageBytes,
+      fileCount: cachedUsage.fileCount,
+    };
   }
 
   try {
@@ -62,6 +56,7 @@ export async function getBucketStorageUsage(): Promise<{ usedBytes: number; maxB
     do {
       const command: ListObjectsV2Command = new ListObjectsV2Command({
         Bucket: b2Config.bucket,
+        Prefix: 'v1/',
         ContinuationToken: continuationToken,
         MaxKeys: 1000,
       });
@@ -75,12 +70,18 @@ export async function getBucketStorageUsage(): Promise<{ usedBytes: number; maxB
       continuationToken = response.NextContinuationToken;
     } while (continuationToken);
 
+    cachedUsage = {
+      usedBytes: totalBytes,
+      fileCount,
+      expiresAt: Date.now() + USAGE_CACHE_TTL_MS,
+    };
+
     return {
       usedBytes: totalBytes,
       maxBytes: b2Config.maxTotalStorageBytes,
       fileCount,
     };
-  } catch (err) {
+  } catch {
     return { usedBytes: 0, maxBytes: b2Config.maxTotalStorageBytes, fileCount: 0 };
   }
 }

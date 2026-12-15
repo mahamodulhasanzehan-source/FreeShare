@@ -1,6 +1,0 @@
-{
-  "summary": "Implementation plan for a dedicated, high-speed direct playback route (/direct/:filename) that eliminates main page overhead, autoplays unmuted full screen, and exits back to the main menu.",
-  "updatedAt": "2026-10-14T17:20:54.490126158Z",
-  "requestFeedback": true,
-  "userFacing": true
-}
