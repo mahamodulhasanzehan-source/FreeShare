@@ -19,7 +19,6 @@ import {
   handleUnlockFolder,
   handleDeleteFolder,
 } from './folderHandlers.ts';
-import { handleStreamMedia } from './streamHandler.ts';
 
 async function parseJsonBody(req: IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -104,11 +103,6 @@ export async function apiRouter(req: IncomingMessage, res: ServerResponse): Prom
   const folderTokens = parseFolderTokensHeader(req);
 
   try {
-    if (pathname === '/api/stream' && (req.method === 'GET' || req.method === 'HEAD')) {
-      await handleStreamMedia(req, res, urlObj);
-      return true;
-    }
-
     if (pathname === '/api/media' && req.method === 'GET') {
       const limit = Number(urlObj.searchParams.get('limit')) || 48;
       const offset = Math.max(Number(urlObj.searchParams.get('offset')) || 0, 0);

@@ -25,7 +25,6 @@ import {
   toPublicFolder,
   verifyFolderChainAccess,
   isValidFolderId,
-  buildSignedStreamUrl,
 } from './folderStore.ts';
 
 function validateMediaKeyPath(key: unknown): key is string {
@@ -210,7 +209,6 @@ export async function handleListMedia(params: {
           viewUrl,
           downloadUrl,
           thumbUrl,
-          streamUrl: item.type === 'video' ? buildSignedStreamUrl(item.key) : undefined,
           isSvg: item.extension === 'svg',
         };
       } catch {
@@ -219,7 +217,6 @@ export async function handleListMedia(params: {
           viewUrl: '',
           downloadUrl: '',
           thumbUrl: undefined,
-          streamUrl: undefined,
           isSvg: item.extension === 'svg',
         };
       }
@@ -359,7 +356,6 @@ export async function handleResolveMedia(
     contentType: head.ContentType || '',
     viewUrl,
     downloadUrl,
-    streamUrl: decoded.type === 'video' ? buildSignedStreamUrl(finalKey) : undefined,
     isSvg: decoded.extension === 'svg',
     locked: false,
   };

@@ -12,7 +12,6 @@ export interface MediaItem {
   viewUrl?: string;
   downloadUrl?: string;
   thumbUrl?: string;
-  streamUrl?: string;
   hasThumb?: boolean;
   isSvg: boolean;
   eTag?: string;

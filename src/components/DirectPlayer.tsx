@@ -38,8 +38,6 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [isBuffering, setIsBuffering] = useState(false);
-  const [useDirectFallback, setUseDirectFallback] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const handleUnmute = useCallback(() => {
@@ -107,8 +105,6 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({
       setLoading(true);
       setError(null);
       setLockedFolder(null);
-      setIsBuffering(false);
-      setUseDirectFallback(false);
 
       const query = new URLSearchParams();
       if (target.filename) query.set('filename', target.filename);
@@ -160,17 +156,6 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onExitToMainMenu]);
-
-  useEffect(() => {
-    return () => {
-      const video = videoRef.current;
-      if (video) {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      }
-    };
-  }, [item?.key]);
 
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -278,12 +263,10 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({
     );
   }
 
-  const videoSrc = useDirectFallback ? item.viewUrl : item.streamUrl || item.viewUrl;
-
   return (
     <div
       onDoubleClick={onExitToMainMenu}
-      className="fixed inset-0 z-50 w-screen h-dvh bg-black flex items-center justify-center m-0 p-0 overflow-hidden select-none"
+      className="fixed inset-0 z-50 w-screen h-screen bg-black flex items-center justify-center m-0 p-0 overflow-hidden select-none"
     >
       {/* Top-Right Cross Button */}
       <button
@@ -297,13 +280,6 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({
       >
         <X className="w-5 h-5 sm:w-6 sm:h-6" />
       </button>
-
-      {/* Buffering Indicator */}
-      {isBuffering && item.type === 'video' && (
-        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center">
-          <div className="w-10 h-10 rounded-full border-2 border-white/20 border-t-sky-400 animate-spin bg-black/40 backdrop-blur-sm" />
-        </div>
-      )}
 
       {/* Tap to unmute hint */}
       {isMuted && item.type === 'video' && (
@@ -323,29 +299,14 @@ export const DirectPlayer: React.FC<DirectPlayerProps> = ({
         {item.type === 'video' ? (
           <video
             ref={videoRef}
-            key={videoSrc}
-            src={videoSrc}
+            key={item.viewUrl}
+            src={item.viewUrl}
             controls
             autoPlay
             playsInline
-            preload="metadata"
-            onLoadStart={() => setIsBuffering(true)}
-            onWaiting={() => setIsBuffering(true)}
-            onSeeking={() => setIsBuffering(true)}
-            onPlaying={() => setIsBuffering(false)}
-            onSeeked={() => setIsBuffering(false)}
+            preload="auto"
             onLoadedMetadata={attemptPlay}
-            onCanPlay={() => {
-              setIsBuffering(false);
-              attemptPlay();
-            }}
-            onError={() => {
-              if (!useDirectFallback && item.streamUrl && item.viewUrl) {
-                setUseDirectFallback(true);
-              } else {
-                setIsBuffering(false);
-              }
-            }}
+            onCanPlay={attemptPlay}
             className="w-full h-full max-w-full max-h-full object-contain"
           />
         ) : item.type === 'audio' ? (

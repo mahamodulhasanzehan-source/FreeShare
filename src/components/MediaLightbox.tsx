@@ -17,8 +17,6 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
 }) => {
   const [resolvedItem, setResolvedItem] = useState<MediaItem | null>(item);
   const [isMuted, setIsMuted] = useState(false);
-  const [isBuffering, setIsBuffering] = useState(false);
-  const [useDirectFallback, setUseDirectFallback] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const handleUnmute = useCallback(() => {
@@ -45,13 +43,10 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
   useEffect(() => {
     if (!item) {
       setResolvedItem(null);
-      setIsBuffering(false);
-      setUseDirectFallback(false);
       return;
     }
 
     setResolvedItem(item);
-    setUseDirectFallback(false);
 
     if (!item.viewUrl) {
       const q = new URLSearchParams();
@@ -133,23 +128,9 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
     }
   }, [resolvedItem?.viewUrl, resolvedItem?.type, handlePlayVideo]);
 
-  useEffect(() => {
-    return () => {
-      const video = videoRef.current;
-      if (video) {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      }
-    };
-  }, [resolvedItem?.key]);
-
   if (!resolvedItem) return null;
 
   const currentItem = resolvedItem;
-  const videoSrc = useDirectFallback
-    ? currentItem.viewUrl
-    : currentItem.streamUrl || currentItem.viewUrl;
 
   return (
     <div
@@ -169,13 +150,6 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
         <X className="w-5 h-5 sm:w-6 sm:h-6" />
       </button>
 
-      {/* Buffering Indicator */}
-      {isBuffering && currentItem.type === 'video' && (
-        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center">
-          <div className="w-10 h-10 rounded-full border-2 border-white/20 border-t-sky-400 animate-spin bg-black/40 backdrop-blur-sm" />
-        </div>
-      )}
-
       {/* Tap to unmute hint */}
       {isMuted && currentItem.type === 'video' && (
         <button
@@ -194,29 +168,13 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
         {currentItem.type === 'video' ? (
           <video
             ref={videoRef}
-            key={videoSrc}
-            src={videoSrc}
+            key={currentItem.viewUrl}
+            src={currentItem.viewUrl}
             controls
             autoPlay
             playsInline
-            preload="metadata"
-            onLoadStart={() => setIsBuffering(true)}
-            onWaiting={() => setIsBuffering(true)}
-            onSeeking={() => setIsBuffering(true)}
-            onPlaying={() => setIsBuffering(false)}
-            onSeeked={() => setIsBuffering(false)}
             onLoadedMetadata={handlePlayVideo}
-            onCanPlay={() => {
-              setIsBuffering(false);
-              handlePlayVideo();
-            }}
-            onError={() => {
-              if (!useDirectFallback && currentItem.streamUrl && currentItem.viewUrl) {
-                setUseDirectFallback(true);
-              } else {
-                setIsBuffering(false);
-              }
-            }}
+            onCanPlay={handlePlayVideo}
             className="w-full h-full max-w-full max-h-full object-contain"
           />
         ) : currentItem.type === 'audio' ? (
