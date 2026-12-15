@@ -101,6 +101,31 @@ export function verifyFolderToken(token: string, expectedFolderId: string): bool
   }
 }
 
+export function buildSignedStreamUrl(key: string, ttlSeconds = 3600): string {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const sig = crypto
+    .createHmac('sha256', getTokenSecret())
+    .update(`stream:${key}:${exp}`)
+    .digest('base64url');
+  return `/api/stream?key=${encodeURIComponent(key)}&exp=${exp}&sig=${sig}`;
+}
+
+export function verifyStreamSignature(key: string, expRaw: string, sig: string): boolean {
+  if (!key || !expRaw || !sig) return false;
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || Math.floor(Date.now() / 1000) > exp) {
+    return false;
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', getTokenSecret())
+    .update(`stream:${key}:${exp}`)
+    .digest('base64url');
+  const bufA = Buffer.from(sig);
+  const bufB = Buffer.from(expectedSig);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function toPublicFolder(record: FolderRecord): PublicFolder {
   return {
     id: record.id,
